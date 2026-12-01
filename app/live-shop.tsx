@@ -3,21 +3,40 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import qrcode from "qrcode-generator";
 import { api } from "@/lib/micet-client";
-import { catalog, type Link } from "@/lib/micet-data";
+import {
+  catalog,
+  formatNameTagPreview,
+  formatTagDisplay,
+  tagCategoryTabs,
+  type CatalogItem,
+  type Link,
+} from "@/lib/micet-data";
+import { useSlidingIndicator } from "./site-motion";
 
 type Channel = "WECHAT_H5" | "ALIPAY_H5";
-type Product = { name: string; amount: number | null };
+type Product = CatalogItem & { amount: number | null };
 type Offer = { products: Product[]; channels: Channel[] };
 type Purchase = {
   id: string; player: string; sku: string; amount: number; channel: Channel;
   status: string; pay_url: string | null; qr_url: string | null; expires_at: number | null;
 };
+type TagFilter = (typeof tagCategoryTabs)[number]["id"];
+
 const label: Record<Channel, string> = { WECHAT_H5: "微信支付", ALIPAY_H5: "支付宝" };
 const states: Record<string, string> = {
   pending: "待付款", paid: "已付款，等待游戏发放", delivered: "已到账", review: "发放待人工核查",
   closed: "已关闭", failed: "支付失败", duplicate: "重复付款，待人工处理", refunded: "已退款", refund_review: "退款待人工核查",
 };
 const price = (fen: number) => "¥" + (fen / 100).toFixed(2);
+const rankItem = catalog.find(item => item.kind === "rank")!;
+const tagItems = catalog.filter(item => item.kind === "tag");
+
+function nameTagSlotBadge(item: CatalogItem): string | null {
+  if (item.nameTagPosition === "SUFFIX") return "头顶后缀 " + (item.nameTagSuffix ?? item.prefix);
+  if (item.nameTagPosition === "BOTH") return "头顶前后缀 " + (item.nameTagPrefix ?? item.prefix);
+  if (item.nameTagPrefix) return "头顶前缀 " + item.nameTagPrefix;
+  return null;
+}
 
 function Cashier({ order }: { order: Purchase }) {
   const material = order.qr_url || order.pay_url;
@@ -61,6 +80,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
   const [confirm, setConfirm] = useState("");
   const [offer, setOffer] = useState<Offer>();
   const [selected, select] = useState<Product>();
+  const [filter, setFilter] = useState<TagFilter>("all");
   const [busy, setBusy] = useState(false);
   const [typedPlayer, setPlayer] = useState<string>();
   const player = typedPlayer ?? linked?.player ?? "";
@@ -69,6 +89,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
   const [revision, retry] = useState(0);
   const pending = useRef<AbortController | null>(null);
   const checkoutRef = useRef<HTMLElement>(null);
+  const filterRef = useSlidingIndicator<HTMLDivElement>(filter, 8);
 
   useEffect(() => {
     const stop = new AbortController();
@@ -102,6 +123,9 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
   }
 
   const previewName = player.trim() || linked?.player || "KairoPvP";
+  const rankProduct = offer?.products.find(i => i.name === rankItem.name);
+  const rankSelected = selected?.name === rankItem.name;
+  const visibleTags = filter === "all" ? tagItems : tagItems.filter(item => item.category === filter);
 
   return <>
     <div className="page-intro">
@@ -109,36 +133,131 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
       <div className="page-intro-head">
         <div>
           <h1>商店</h1>
-          <p>选购 MiCet 游戏内永久装饰称号，支持离线到账与赠送好友。</p>
+          <p>选购 MiCet+ 尊享 Rank 与游戏内永久装饰称号，支持离线到账与赠送好友。</p>
         </div>
         <a className="btn compact" href="#orders">我的订单 <span className="link-arrow" aria-hidden="true">→</span></a>
       </div>
     </div>
 
-    <div className="cards">{catalog.map(tag => {
-      const product = offer?.products.find(i => i.name === tag.name);
-      const isSelected = selected?.name === tag.name;
-      return <article className={"panel card vstack" + (isSelected ? " shop-card-selected" : "")} key={tag.name}>
-        <div className="shop-card-top">
-          <h2 className="catalog-tag-name">
-            <span className={"tag tag-" + tag.color}>[{tag.prefix}]</span>
-            <span className="catalog-tag-caption">{tag.name} · 永久称号</span>
-          </h2>
-          {product?.amount ? <span className="shop-price">{price(product.amount)}</span> : null}
+    <section className={"panel card vstack rank-showcase" + (rankSelected ? " shop-card-selected" : "")} aria-label="Micet+ 尊享 Rank">
+      <div className="shop-card-top">
+        <div className="catalog-tag-name">
+          <div className="shop-meta-row">
+            <span className="rank-brand-display">
+              <span className="tag-aqua">Mi</span>
+              <span className="tag-white">cet</span>
+              <span className="tag-yellow">+</span>
+            </span>
+            <span className="shop-badge accent">唯一付费 Rank</span>
+            <span className="shop-badge">永久有效</span>
+          </div>
+          <span className="catalog-tag-caption">{rankItem.description}</span>
         </div>
-        <div className="mc-chat-preview" aria-label={"游戏内效果预览：" + tag.name}>
-          <span className={"mc-chat-prefix tag-" + tag.color}>[{tag.prefix}]</span>
-          <span className="mc-chat-name">{previewName}:</span>
+        {rankProduct?.amount ? <span className="shop-price">{price(rankProduct.amount)}</span> : null}
+      </div>
+
+      <div className="rank-preview-grid">
+        <div className="mc-chat-preview" aria-label="Micet+ 聊天效果预览">
+          <span className="mc-chat-prefix tag-aqua">✦</span>
+          <span className="mc-chat-name tag-aqua">{previewName}:</span>
           <span className="mc-chat-msg">gg</span>
-          <span className="mc-chat-label">预览</span>
+          <span className="mc-chat-label">聊天 1</span>
         </div>
-        {product?.amount && offer?.channels.length
-          ? <button className={isSelected ? "btn primary" : "btn"} disabled={busy} onClick={() => { select(product); setRecipient(undefined); setError(""); }}>
-            {isSelected ? "已选 " + tag.name : "购买 " + tag.name}
+        <div className="mc-chat-preview" aria-label="Micet+ 品牌聊标预览">
+          <span className="mc-chat-prefix">
+            <span className="tag-aqua">Mi</span>
+            <span className="tag-white">cet</span>
+            <span className="tag-yellow">+</span>
+          </span>
+          <span className="mc-chat-name tag-aqua">{previewName}:</span>
+          <span className="mc-chat-msg">gg</span>
+          <span className="mc-chat-label">聊天 2</span>
+        </div>
+        <div className="mc-chat-preview" aria-label="Micet+ 头顶效果预览">
+          <span className="mc-chat-prefix tag-aqua">✦</span>
+          <span className="mc-chat-name tag-aqua">{previewName}</span>
+          <span className="mc-chat-label">头顶标</span>
+        </div>
+      </div>
+
+      {rankItem.perks && <ul className="rank-perks">
+        {rankItem.perks.map(perk => <li key={perk}>{perk}</li>)}
+      </ul>}
+
+      <div className="form-actions">
+        {rankProduct?.amount && offer?.channels.length
+          ? <button className="btn primary" disabled={busy} onClick={() => { select(rankProduct); setRecipient(undefined); setError(""); }}>
+            {rankSelected ? "已选 Micet+" : "购买 Micet+"}
           </button>
           : <small className="label">仅供展示</small>}
-      </article>;
-    })}</div>
+      </div>
+    </section>
+
+    <section className="section" aria-label="装饰标签">
+      <div className="section-title">
+        <div>
+          <h2>装饰称号 · Tags</h2>
+          <p>共 {tagItems.length} 款永久标签；头顶前缀与后缀只要不冲突即可同时佩戴。</p>
+        </div>
+      </div>
+
+      <div className="panel shop-filter-bar">
+        <div className="pills" ref={filterRef} aria-label="标签分类">
+          {tagCategoryTabs.map(tab => {
+            const count = tab.id === "all" ? tagItems.length : tagItems.filter(i => i.category === tab.id).length;
+            return <button type="button" key={tab.id} className="pill" aria-pressed={filter === tab.id} onClick={() => setFilter(tab.id)}>
+              {tab.label} ({count})
+            </button>;
+          })}
+          <span className="sliding-beam" aria-hidden="true" />
+        </div>
+      </div>
+
+      <div className="cards">{visibleTags.map(tag => {
+        const product = offer?.products.find(i => i.name === tag.name);
+        const isSelected = selected?.name === tag.name;
+        const display = formatTagDisplay(tag);
+        const slotBadge = nameTagSlotBadge(tag);
+        const head = formatNameTagPreview(tag);
+        const showHeadPreview = Boolean(slotBadge);
+        return <article className={"panel card vstack" + (isSelected ? " shop-card-selected" : "")} key={tag.name}>
+          <div className="vstack shop-card-body">
+            <div className="shop-card-top">
+              <h3 className="catalog-tag-name">
+                <span className={"tag tag-" + tag.color}>{display}</span>
+                <span className="catalog-tag-caption">{tag.name}</span>
+              </h3>
+              {product?.amount ? <span className="shop-price">{price(product.amount)}</span> : null}
+            </div>
+            <div className="shop-meta-row">
+              {tag.borderless && <span className="shop-badge">无边框</span>}
+              {slotBadge && <span className="shop-badge accent">{slotBadge}</span>}
+              {tag.stackable && <span className="shop-badge">可堆叠 ×{tag.stackable}</span>}
+            </div>
+            <p className="shop-desc">{tag.description}</p>
+            <div className="mc-chat-preview" aria-label={"游戏内聊天效果预览：" + tag.name}>
+              <span className={"mc-chat-prefix tag-" + tag.color}>{display}</span>
+              <span className="mc-chat-name">{previewName}:</span>
+              <span className="mc-chat-msg">gg</span>
+              <span className="mc-chat-label">聊天</span>
+            </div>
+            {showHeadPreview && <div className="mc-chat-preview mc-nametag-preview" aria-label={"游戏内头顶效果预览：" + tag.name}>
+              <span className="mc-nametag-sample">
+                {head.prefix && <span className={"mc-chat-prefix tag-" + tag.color}>{head.prefix}</span>}
+                <span className="mc-chat-name">{previewName}</span>
+                {head.suffix && <span className={"mc-chat-prefix tag-" + tag.color}>{head.suffix}</span>}
+              </span>
+              <span className="mc-chat-label">头顶</span>
+            </div>}
+          </div>
+          {product?.amount && offer?.channels.length
+            ? <button className={isSelected ? "btn primary" : "btn"} disabled={busy} onClick={() => { select(product); setRecipient(undefined); setError(""); }}>
+              {isSelected ? "已选 " + tag.name : "购买 " + tag.name}
+            </button>
+            : <small className="label">仅供展示</small>}
+        </article>;
+      })}</div>
+    </section>
 
     {selected && <section ref={checkoutRef} className="panel card vstack checkout-panel" aria-label="确认订单">
       <div className="step-track" aria-label="购买步骤">
@@ -147,7 +266,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
         <span className="step-item"><span className="step-num">03</span>扫码支付发奖</span>
       </div>
       <div className="shop-card-top">
-        <h2>购买 {selected.name}</h2>
+        <h2>购买 {selected.name} {selected.kind === "rank" ? "· 永久 Rank" : "· 永久称号"}</h2>
         {selected.amount && <span className="shop-price">{price(selected.amount)}</span>}
       </div>
       <form className="vstack" onSubmit={e => { e.preventDefault(); void submit(); }}>
@@ -253,7 +372,7 @@ export function LiveOrders({ linked, focus }: { linked?: Link | null; focus?: st
       <div className="page-intro-head">
         <div>
           <h1>我的订单</h1>
-          <p>查看历史购买记录、付款状态与游戏内称号发放进度。</p>
+          <p>查看历史购买记录、付款状态与游戏内权益发放进度。</p>
         </div>
         {unlocked && <button className="btn compact" disabled={busy} onClick={() => void lookup(true)}>退出订单查询</button>}
       </div>

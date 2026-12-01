@@ -7,11 +7,39 @@ import { channels, GatewayRejection, paymentUrl, readEvent, xdRequest, type Fiel
 type ShopOrder = { id: string; uuid: string; player: string; sku: string; amount: number; channel: XDChannel;
   status: string; created_at: number; pay_url: string | null; qr_url: string | null; expires_at: number | null; next_check:number; detail: string | null; lookup_key: string | null;
   cashier_version: number; attempt_request: string | null; attempt_until: number };
+function parsePriceFen(raw: unknown): number | null {
+  if (typeof raw === "number") return Number.isSafeInteger(raw) && raw >= 1 && raw <= 999_999_999 ? raw : null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return /^[1-9]\d{0,8}$/.test(trimmed) ? Number(trimmed) : null;
+  }
+  return null;
+}
+
+function priceMapFromEnv(): Record<string, number> {
+  const raw = env.MICET_PRICES_FEN?.trim();
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      const fen = parsePriceFen(value);
+      if (fen !== null) out[key] = fen;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export function products() {
-  return catalog.map(tag => {
-    const value = tag.name === "Vape" ? env.MICET_PRICE_VAPE_FEN : tag.name === "Heart" ? env.MICET_PRICE_HEART_FEN : undefined;
-    const amount = value && /^[1-9]\d{0,8}$/.test(value) ? Number(value) : null;
-    return { ...tag, amount };
+  const jsonPrices = priceMapFromEnv();
+  const envMap = env as unknown as Record<string, unknown>;
+  return catalog.map(item => {
+    const direct = parsePriceFen(envMap[item.priceEnv]);
+    const amount = direct ?? jsonPrices[item.name] ?? null;
+    return { ...item, amount };
   });
 }
 export const shopCatalog = () => json({ products: products(), channels: channels() });
@@ -84,10 +112,12 @@ export async function checkout(db: D1Database, request: Request, body: Fields, l
 async function createCashier(db: D1Database, request: Request, order: ShopOrder) {
   const ip = request.headers.get("cf-connecting-ip");
   if (!ip) throw new RequestError(503,"支付入口未取得买家公网地址。");
+  const item = catalog.find(entry => entry.name === order.sku);
+  const subject = (item?.kind === "rank" ? "MiCet 永久 Rank " : "MiCet 永久称号 ") + order.sku;
   let snapshot: Fields;
   try {
     snapshot = await xdRequest("/api/open/v1/payments",{outTradeNo:order.id,channel:order.channel,
-      currency:"CNY",amountFen:order.amount,subject:"MiCet 永久称号 "+order.sku,payerClientIp:ip,
+      currency:"CNY",amountFen:order.amount,subject,payerClientIp:ip,
       returnUrl:new URL("/api/payments/return",env.MICET_SITE_ORIGIN).href});
   } catch (error) {
     if (error instanceof GatewayRejection && [400,422].includes(error.gatewayStatus)) {

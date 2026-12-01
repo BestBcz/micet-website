@@ -16,8 +16,11 @@ declare namespace Cloudflare {
     XD_PLATFORM_KEYS?: string;
     XD_CASHIER_ORIGIN?: string;
     XD_CHANNELS?: string;
+    MICET_PRICES_FEN?: string;
+    MICET_PRICE_MICET_PLUS_FEN?: string;
     MICET_PRICE_VAPE_FEN?: string;
     MICET_PRICE_HEART_FEN?: string;
+    [key: `MICET_PRICE_${string}_FEN`]: string | undefined;
     MICET_RECONCILE_TOKEN?: string;
   }
 }

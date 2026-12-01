@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import {
-  DEMO_PLAYER, TEST_SKU, catalog, demoBoards, testTag, type Board, type Link, type Match, type Mode, type Order, type Profile,
+  DEMO_PLAYER, TEST_SKU, catalog, demoBoards, formatTagDisplay, testTag, type Board, type Link, type Match, type Mode, type Order, type Profile,
 } from "@/lib/micet-data";
 import { api, readPublicStats, readStats } from "@/lib/micet-client";
 import { demoMatchPattern, matchUuidPattern } from "@/lib/micet-match-detail";
@@ -459,22 +459,25 @@ function ShopPage({ linked, onOrder }: { linked?: Link | null; onOrder: (id: str
     {error && <p role="alert" className="inline-error">{error}</p>}
     <div className="section">
       <div className="section-title">
-        <div><h2>标签列表</h2><p>共 {catalog.length} 个游戏内永久装饰称号</p></div>
+        <div><h2>商店列表</h2><p>共 {catalog.length} 款游戏内永久 Rank 与装饰称号</p></div>
         <a className="sub-link" href="#orders">查看订单 <span className="link-arrow" aria-hidden="true">→</span></a>
       </div>
-      <div className="cards">{catalog.map(item =>
-        <article key={item.name} className="panel card vstack">
+      <div className="cards">{catalog.map(item => {
+        const display = formatTagDisplay(item);
+        return <article key={item.name} className="panel card vstack">
           <h3 className="catalog-tag-name">
-            <span className={`tag tag-${item.color}`}>[{item.prefix}]</span>
-            <span className="catalog-tag-caption">{item.name} · 永久称号</span>
+            <span className={`tag tag-${item.color}`}>{display}</span>
+            <span className="catalog-tag-caption">{item.name} · {item.kind === "rank" ? "永久 Rank" : item.category}</span>
           </h3>
+          <p className="shop-desc">{item.description}</p>
           <div className="mc-chat-preview" aria-label={"游戏内效果预览：" + item.name}>
-            <span className={`mc-chat-prefix tag-${item.color}`}>[{item.prefix}]</span>
+            <span className={`mc-chat-prefix tag-${item.color}`}>{display}</span>
             <span className="mc-chat-name">{previewPlayer}:</span>
             <span className="mc-chat-msg">gg</span>
             <span className="mc-chat-label">预览</span>
           </div>
-        </article>)}</div>
+        </article>;
+      })}</div>
     </div>
   </>;
 }

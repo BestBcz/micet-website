@@ -1,6 +1,6 @@
 # MiCet 商店上线
 
-现有 VPS 继续运行网站，现有 Practice 后端负责检查并发放 AquaCore 的永久 Tag。Vape、Heart 分别定价。价格留空时该商品只展示。网站订单保存在网站自己的 D1 中，玩家权益由游戏服保存。
+现有 VPS 继续运行网站，现有 Practice 后端负责检查并发放 AquaCore 的永久 Rank（`Micet+`）与永久 Tag（25 款公开售卖标签）。支持通过 `MICET_PRICES_FEN` JSON 一次性配置或通过单项 `MICET_PRICE_<SKU>_FEN` 分别定价，价格留空时该商品只展示。网站订单保存在网站自己的 D1 中，玩家权益由游戏服保存。
 
 ## 1. 准备商户配置
 
@@ -21,6 +21,10 @@ XD_PLATFORM_KEYS='{"<平台密钥 ID>":"<平台 SPKI 公钥的单行 Base64 正�
 # 如需限定域名，填已确认的 https://域名，末尾不加斜杠。
 XD_CASHIER_ORIGIN=
 XD_CHANNELS=ALIPAY_H5,WECHAT_H5
+# 推荐：用 JSON 一次性配置各商品价格（单位：分，100 分 = 1 元）；留空的商品仅展示
+MICET_PRICES_FEN='{"Micet+":3800,"Mythic":1200,"Sakura":1200,"FLASH":1500,"Eclipse":1200,"Inferno":1500,"Premium":800,"Master":800,"Legend":800,"Vape":500,"Heart":600}'
+# 也兼容单项环境变量（优先级高于 MICET_PRICES_FEN）
+MICET_PRICE_MICET_PLUS_FEN=
 MICET_PRICE_VAPE_FEN=
 MICET_PRICE_HEART_FEN=
 ```
@@ -49,7 +53,7 @@ install -m 600 /path/to/private/micet.dev.vars dist/server/.dev.vars
 npm start -- --port 8787
 ```
 
-在 Practice 服停服更新时，将插件替换为 MicetSiteBridge 0.5.0，并沿用已能绑定账号的 `self-hosted`、`site-url` 和 `bridge-secret` 配置。它使用已安装的 AquaCore 和 MicetPvP。正式价格可在网站和游戏插件均已更新后填写并重启网站。
+在 Practice 服停服更新时，将插件替换为 MicetSiteBridge 0.6.0（同时支持 `Micet+` Rank 与 25 款商店 Tag 的在线/离线发放），并沿用已能绑定账号的 `self-hosted`、`site-url` 和 `bridge-secret` 配置。它使用已安装的 AquaCore 和 MicetPvP。正式价格可在网站和游戏插件均已更新后填写并重启网站。
 
 ## 3. Tunnel 和首单
 

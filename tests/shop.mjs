@@ -24,6 +24,7 @@ test("signed checkout, order isolation, reconciliation, delivery leases and refu
   const mf=new Miniflare(convertV4MiniflareOptions({modulesRoot:root,modules:[config.main,...files.filter(f=>f!==config.main)].map(f=>({type:"ESModule",path:resolve(root,f)})),
     compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags,d1Databases:{DB:"shop"},
     bindings:{MICET_SELF_HOSTED:"1",MICET_SITE_ORIGIN:origin,MICET_BRIDGE_SECRET:secret,MICET_PRICE_VAPE_FEN:"500",MICET_PRICE_HEART_FEN:"600",
+      MICET_PRICES_FEN:JSON.stringify({"Micet+":3800,Sakura:1200,Snowflake:800,Vape:999}),
       MICET_RECONCILE_TOKEN:"local-scheduler",XD_CHANNELS:"WECHAT_H5,ALIPAY_H5",XD_BASE_URL:"https://gateway.test",
       XD_APP_ID:"fixture",XD_KEY_ID:"merchant",XD_PRIVATE_KEY:merchant.privateKey,XD_PLATFORM_KEYS:JSON.stringify({provider:provider.publicKey})},
     outboundService:async req=>{
@@ -99,6 +100,13 @@ test("signed checkout, order isolation, reconciliation, delivery leases and refu
       "X-XD-Webhook-Signature":signLines(["XD-Webhook-v1",id,type,ts,nonce,"provider",hash(data)],bad?merchant.privateKey:provider.privateKey)});
   }
   assert.deepEqual((await json("micet/orders")).orders,[]);
+  const shopData=await json("micet/shop");
+  assert.equal(shopData.products.length,26);
+  assert.equal(shopData.products.find(p=>p.name==="Vape").amount,500);
+  assert.equal(shopData.products.find(p=>p.name==="Micet+").amount,3800);
+  assert.equal(shopData.products.find(p=>p.name==="Sakura").amount,1200);
+  assert.equal(shopData.products.find(p=>p.name==="Snowflake").amount,800);
+  assert.equal(shopData.products.find(p=>p.name==="Eclipse").amount,null);
   const legacyToken="ef".repeat(32);
   await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(legacyToken),legacyUuid,"Legacy",Date.now()+60000).run();
   assert.deepEqual((await json("micet/orders",undefined,{Cookie:"__Host-micet-session="+legacyToken})).orders.map(o=>o.id),["legacy"]);
@@ -291,4 +299,35 @@ test("signed checkout, order isolation, reconciliation, delivery leases and refu
   assert.deepEqual((await json("micet/orders",undefined,phone)).orders,[]);
   await db.prepare("UPDATE shop_lookup_limits SET attempts=60").run();
   await json("micet/order-lookup",buyerKeys,phone,429);
+  await db.prepare("DELETE FROM shop_lookup_limits").run();
+
+  // Verify Micet+ Rank & new Tag (Sakura) end-to-end recipient check, checkout, subject, and delivery.
+  const rankCheckout=()=>json("micet/checkout",{...buyerKeys,sku:"Micet+",amount:3800,channel:"WECHAT_H5"},auth,200);
+  assert((await json("micet/checkout",{...buyerKeys,sku:"Micet+",amount:3800,channel:"WECHAT_H5"},auth,202)).checking);
+  const rankCheck=await poll();
+  assert.equal(rankCheck.kind,"shop-recipient");
+  assert.equal(rankCheck.payload.sku,"Micet+");
+  await receipt(rankCheck,"ok",confirmed);
+  const rankOrder=(await rankCheckout()).order;
+  assert.equal(records.get(rankOrder.id).subject,"MiCet 永久 Rank Micet+");
+  assert.equal((await event(rankOrder,"PAYMENT_SUCCEEDED")).status,200);
+  const rankDeliver=await poll();
+  assert.equal(rankDeliver.kind,"shop-deliver");
+  assert.equal(rankDeliver.payload.sku,"Micet+");
+  await receipt(rankDeliver,"ok");
+  assert.equal((await orders()).find(o=>o.id===rankOrder.id).status,"delivered");
+
+  assert((await json("micet/checkout",{...buyerKeys,sku:"Sakura",amount:1200,channel:"ALIPAY_H5"},auth,202)).checking);
+  const tagCheck=await poll();
+  assert.equal(tagCheck.kind,"shop-recipient");
+  assert.equal(tagCheck.payload.sku,"Sakura");
+  await receipt(tagCheck,"ok",confirmed);
+  const sakuraOrder=(await json("micet/checkout",{...buyerKeys,sku:"Sakura",amount:1200,channel:"ALIPAY_H5"},auth,200)).order;
+  assert.equal(records.get(sakuraOrder.id).subject,"MiCet 永久称号 Sakura");
+  assert.equal((await event(sakuraOrder,"PAYMENT_SUCCEEDED")).status,200);
+  const tagDeliver=await poll();
+  assert.equal(tagDeliver.kind,"shop-deliver");
+  assert.equal(tagDeliver.payload.sku,"Sakura");
+  await receipt(tagDeliver,"ok");
+  assert.equal((await orders()).find(o=>o.id===sakuraOrder.id).status,"delivered");
 });

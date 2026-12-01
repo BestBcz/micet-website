@@ -729,10 +729,79 @@ a:hover .link-arrow { transform: translateX(4px); }
   font: 650 var(--text-label)/1.35 var(--font-mono);
 }
 .tag-test { color: var(--color-accent); border-color: rgb(98 217 244 / 40%); }
-.tag-dark-gray { color: #a3a3a3; }
+.tag-aqua { color: #55ffff; }
+.tag-dark-gray { color: #8c8c96; }
+.tag-gold { color: #ffaa00; }
+.tag-dark-purple { color: #c060ff; }
+.tag-light-purple { color: #ff75ff; }
+.tag-yellow { color: #ffff55; }
+.tag-blue { color: #5588ff; }
+.tag-green { color: #55ff55; }
+.tag-gray { color: #b8b8b8; }
+.tag-white { color: #f4f1eb; }
+.tag-black { color: #b4b4c0; text-shadow: 0 0 1px rgb(0 0 0 / 90%); }
 .tag-dark-green { color: #58c572; }
 .tag-dark-red { color: #df6969; }
 .tag-red { color: #ff5555; }
+.rank-showcase {
+  border-color: var(--color-accent-border);
+  background: linear-gradient(135deg, rgb(98 217 244 / 6%), var(--color-panel) 52%);
+}
+.rank-brand-display {
+  font: 850 clamp(1.65rem, 2.8vw, 2.25rem)/1 var(--font-display);
+  letter-spacing: -.04em;
+}
+.rank-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--spacing-8);
+}
+.rank-perks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: .45rem var(--spacing-24);
+  margin: 0;
+  padding: 0 0 0 1.1rem;
+  color: var(--color-bone);
+  font-size: var(--text-label);
+}
+.rank-perks li::marker { color: var(--color-accent); }
+.shop-filter-bar { margin-bottom: var(--spacing-16); }
+.shop-filter-bar .pills { border-bottom: 0; }
+.shop-card-body { gap: .75rem; }
+.shop-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .4rem;
+}
+.shop-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: .15rem .5rem;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius);
+  background: var(--color-ink-black);
+  color: var(--color-muted-grey);
+  font-size: .75rem;
+  font-weight: 650;
+}
+.shop-badge.accent {
+  border-color: var(--color-accent-border);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+}
+.shop-desc {
+  font-size: var(--text-label);
+  line-height: 1.5;
+  color: var(--color-muted-grey);
+}
+.mc-nametag-preview { background: #101116; }
+.mc-nametag-sample {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0;
+}
 .card .catalog-tag-name { display: grid; justify-items: start; gap: var(--spacing-8); margin: 0; }
 .catalog-tag-caption { color: var(--color-muted-grey); font-size: var(--text-label); font-weight: 500; }
 .cards .tag {
