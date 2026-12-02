@@ -59,6 +59,104 @@ export function enterRows(group: HTMLElement | null) {
   };
 }
 
+// Viewport-batched staggered entrance for multi-row tag card grids (interruptible & a11y-safe).
+export function enterCards(group: HTMLElement | null) {
+  if (!group || !systemMotion().matches || !("IntersectionObserver" in window)) return;
+  const motion = systemMotion();
+  const cards = Array.from(group.querySelectorAll<HTMLElement>("[data-tag-card]"));
+  if (!cards.length) return;
+
+  const timers = new Set<number>();
+  let observer: IntersectionObserver | undefined;
+
+  const markVisible = (card: HTMLElement) => {
+    card.dataset.cardState = "visible";
+    card.style.removeProperty("--card-delay");
+    observer?.unobserve(card);
+  };
+
+  const reveal = (card: HTMLElement, delayMs: number) => {
+    card.style.setProperty("--card-delay", `${delayMs}ms`);
+    card.dataset.cardState = "entering";
+    observer?.unobserve(card);
+    const id = window.setTimeout(() => {
+      timers.delete(id);
+      if (card.dataset.cardState === "entering") {
+        card.dataset.cardState = "visible";
+        card.style.removeProperty("--card-delay");
+      }
+    }, delayMs + 480);
+    timers.add(id);
+  };
+
+  const finishAll = () => {
+    observer?.disconnect();
+    timers.forEach(id => window.clearTimeout(id));
+    timers.clear();
+    for (const card of cards) {
+      delete card.dataset.cardState;
+      card.style.removeProperty("--card-delay");
+    }
+  };
+
+  const viewportHeight = window.innerHeight;
+  const initialVisible: HTMLElement[] = [];
+  const waiting: HTMLElement[] = [];
+
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (rect.bottom <= 0) {
+      card.dataset.cardState = "visible";
+    } else if (rect.top < viewportHeight - 16) {
+      initialVisible.push(card);
+    } else {
+      card.dataset.cardState = "waiting";
+      waiting.push(card);
+    }
+  }
+
+  initialVisible.forEach((card, index) => {
+    reveal(card, Math.min(index, 8) * 34);
+  });
+
+  if (waiting.length) {
+    const cardOrder = new Map(cards.map((card, index) => [card, index]));
+    observer = new IntersectionObserver(entries => {
+      const ready: HTMLElement[] = [];
+      for (const entry of entries) {
+        const card = entry.target as HTMLElement;
+        if (card.dataset.cardState !== "waiting") continue;
+        if (entry.isIntersecting) {
+          ready.push(card);
+        } else if (entry.boundingClientRect.top < window.innerHeight) {
+          // Fast-scrolled past viewport: reveal immediately without waiting.
+          markVisible(card);
+        }
+      }
+      if (!ready.length) return;
+      ready.sort((a, b) => (cardOrder.get(a) ?? 0) - (cardOrder.get(b) ?? 0));
+      ready.forEach((card, batchIndex) => {
+        reveal(card, Math.min(batchIndex, 5) * 38);
+      });
+    }, { rootMargin: "0px 0px -20px 0px", threshold: 0.02 });
+
+    for (const card of waiting) observer.observe(card);
+  }
+
+  const finishFocusedCard = (event: FocusEvent) => {
+    const card = event.target instanceof Element && event.target.closest<HTMLElement>("[data-tag-card]");
+    if (card && card.dataset.cardState !== "visible") markVisible(card);
+  };
+
+  group.addEventListener("focusin", finishFocusedCard);
+  motion.addEventListener("change", finishAll);
+  return () => {
+    finishAll();
+    group.removeEventListener("focusin", finishFocusedCard);
+    motion.removeEventListener("change", finishAll);
+  };
+}
+
 // FLIP-style sliding active indicator for navbars and pill strips (zero React re-renders).
 export function useSlidingIndicator<T extends HTMLElement>(activeKey: string | number | undefined, inset = 0) {
   const ref = useRef<T>(null);

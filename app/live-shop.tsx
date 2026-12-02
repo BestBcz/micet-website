@@ -11,7 +11,7 @@ import {
   type CatalogItem,
   type Link,
 } from "@/lib/micet-data";
-import { useSlidingIndicator } from "./site-motion";
+import { enterCards, useSlidingIndicator } from "./site-motion";
 
 type Channel = "WECHAT_H5" | "ALIPAY_H5";
 type Product = CatalogItem & { amount: number | null };
@@ -21,6 +21,7 @@ type Purchase = {
   status: string; pay_url: string | null; qr_url: string | null; expires_at: number | null;
 };
 type TagFilter = (typeof tagCategoryTabs)[number]["id"];
+type SwitchDirection = "initial" | "forward" | "backward";
 
 const label: Record<Channel, string> = { WECHAT_H5: "微信支付", ALIPAY_H5: "支付宝" };
 const states: Record<string, string> = {
@@ -80,7 +81,8 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
   const [confirm, setConfirm] = useState("");
   const [offer, setOffer] = useState<Offer>();
   const [selected, select] = useState<Product>();
-  const [filter, setFilter] = useState<TagFilter>("all");
+  const [filterState, setFilterState] = useState<{ id: TagFilter; dir: SwitchDirection }>({ id: "all", dir: "initial" });
+  const filter = filterState.id;
   const [busy, setBusy] = useState(false);
   const [typedPlayer, setPlayer] = useState<string>();
   const player = typedPlayer ?? linked?.player ?? "";
@@ -127,6 +129,15 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
   const rankSelected = selected?.name === rankItem.name;
   const visibleTags = filter === "all" ? tagItems : tagItems.filter(item => item.category === filter);
 
+  function switchFilter(next: TagFilter) {
+    setFilterState(previous => {
+      if (previous.id === next) return previous;
+      const fromIndex = tagCategoryTabs.findIndex(tab => tab.id === previous.id);
+      const toIndex = tagCategoryTabs.findIndex(tab => tab.id === next);
+      return { id: next, dir: toIndex >= fromIndex ? "forward" : "backward" };
+    });
+  }
+
   return <>
     <div className="page-intro">
       <a className="crumb" href="#home">MiCet.cc</a>
@@ -139,7 +150,12 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
       </div>
     </div>
 
-    <section className={"panel card vstack rank-showcase" + (rankSelected ? " shop-card-selected" : "")} aria-label="Micet+ 尊享 Rank">
+    <section
+      className={"panel card vstack tag-card rank-showcase" + (rankSelected ? " shop-card-selected" : "")}
+      data-tag-color={rankItem.color}
+      aria-label="Micet+ 尊享 Rank"
+    >
+      <span className="tag-card-corners" aria-hidden="true" />
       <div className="shop-card-top">
         <div className="catalog-tag-name">
           <div className="shop-meta-row">
@@ -173,9 +189,11 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
           <span className="mc-chat-msg">gg</span>
           <span className="mc-chat-label">聊天 2</span>
         </div>
-        <div className="mc-chat-preview" aria-label="Micet+ 头顶效果预览">
-          <span className="mc-chat-prefix tag-aqua">✦</span>
-          <span className="mc-chat-name tag-aqua">{previewName}</span>
+        <div className="mc-chat-preview mc-nametag-preview" aria-label="Micet+ 头顶效果预览">
+          <span className="mc-nametag-sample">
+            <span className="mc-chat-prefix tag-aqua">✦</span>
+            <span className="mc-chat-name tag-aqua">{previewName}</span>
+          </span>
           <span className="mc-chat-label">头顶标</span>
         </div>
       </div>
@@ -205,22 +223,29 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
         <div className="pills" ref={filterRef} aria-label="标签分类">
           {tagCategoryTabs.map(tab => {
             const count = tab.id === "all" ? tagItems.length : tagItems.filter(i => i.category === tab.id).length;
-            return <button type="button" key={tab.id} className="pill" aria-pressed={filter === tab.id} onClick={() => setFilter(tab.id)}>
-              {tab.label} ({count})
+            return <button type="button" key={tab.id} className="pill" aria-pressed={filter === tab.id} onClick={() => switchFilter(tab.id)}>
+              <span>{tab.label}</span>
+              <span className="pill-count">({count})</span>
             </button>;
           })}
           <span className="sliding-beam" aria-hidden="true" />
         </div>
       </div>
 
-      <div className="cards">{visibleTags.map(tag => {
+      <div className="cards tag-cards" key={filter} data-switch-dir={filterState.dir} ref={enterCards}>{visibleTags.map(tag => {
         const product = offer?.products.find(i => i.name === tag.name);
         const isSelected = selected?.name === tag.name;
         const display = formatTagDisplay(tag);
         const slotBadge = nameTagSlotBadge(tag);
         const head = formatNameTagPreview(tag);
         const showHeadPreview = Boolean(slotBadge);
-        return <article className={"panel card vstack" + (isSelected ? " shop-card-selected" : "")} key={tag.name}>
+        return <article
+          className={"panel card vstack tag-card" + (isSelected ? " shop-card-selected" : "")}
+          key={tag.name}
+          data-tag-card=""
+          data-tag-color={tag.color}
+        >
+          <span className="tag-card-corners" aria-hidden="true" />
           <div className="vstack shop-card-body">
             <div className="shop-card-top">
               <h3 className="catalog-tag-name">

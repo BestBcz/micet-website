@@ -8,7 +8,7 @@ import { api, readPublicStats, readStats } from "@/lib/micet-client";
 import { demoMatchPattern, matchUuidPattern } from "@/lib/micet-match-detail";
 import { ServerHome } from "./server-home";
 import { LiveShop, LiveOrders } from "./live-shop";
-import { enterRows, useSlidingIndicator } from "./site-motion";
+import { enterCards, enterRows, useSlidingIndicator } from "./site-motion";
 import { AnimatedNumber } from "./animated-number";
 import { MatchDetailPage } from "./match-detail";
 import serverLogo from "./micet-logo.png?inline";
@@ -462,9 +462,15 @@ function ShopPage({ linked, onOrder }: { linked?: Link | null; onOrder: (id: str
         <div><h2>商店列表</h2><p>共 {catalog.length} 款游戏内永久 Rank 与装饰称号</p></div>
         <a className="sub-link" href="#orders">查看订单 <span className="link-arrow" aria-hidden="true">→</span></a>
       </div>
-      <div className="cards">{catalog.map(item => {
+      <div className="cards tag-cards" data-switch-dir="initial" ref={enterCards}>{catalog.map(item => {
         const display = formatTagDisplay(item);
-        return <article key={item.name} className="panel card vstack">
+        return <article
+          key={item.name}
+          className="panel card vstack tag-card"
+          data-tag-card=""
+          data-tag-color={item.color}
+        >
+          <span className="tag-card-corners" aria-hidden="true" />
           <h3 className="catalog-tag-name">
             <span className={`tag tag-${item.color}`}>{display}</span>
             <span className="catalog-tag-caption">{item.name} · {item.kind === "rank" ? "永久 Rank" : item.category}</span>
