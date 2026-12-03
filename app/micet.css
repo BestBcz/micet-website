@@ -730,18 +730,18 @@ a:hover .link-arrow { transform: translateX(4px); }
 }
 .tag-test { color: var(--color-accent); border-color: rgb(98 217 244 / 40%); }
 .tag-aqua { color: #55ffff; }
-.tag-dark-gray { color: #8c8c96; }
+.tag-dark-gray { color: #6e6e78; }
 .tag-gold { color: #ffaa00; }
-.tag-dark-purple { color: #c060ff; }
-.tag-light-purple { color: #ff75ff; }
+.tag-dark-purple { color: #b938b9; }
+.tag-light-purple { color: #ff55ff; }
 .tag-yellow { color: #ffff55; }
-.tag-blue { color: #5588ff; }
+.tag-blue { color: #5566ff; }
 .tag-green { color: #55ff55; }
-.tag-gray { color: #b8b8b8; }
-.tag-white { color: #f4f1eb; }
-.tag-black { color: #b4b4c0; text-shadow: 0 0 1px rgb(0 0 0 / 90%); }
+.tag-gray { color: #aaaaaa; }
+.tag-white { color: #ffffff; }
+.tag-black { color: #16161c; text-shadow: 0 0 2px rgb(244 241 235 / 72%); }
 .tag-dark-green { color: #58c572; }
-.tag-dark-red { color: #df6969; }
+.tag-dark-red { color: #c42b2b; }
 .tag-red { color: #ff5555; }
 .rank-showcase {
   border-color: var(--color-accent-border);
@@ -828,10 +828,42 @@ a:hover .link-arrow { transform: translateX(4px); }
 .card .catalog-tag-name { display: grid; justify-items: start; gap: var(--spacing-8); margin: 0; }
 .catalog-tag-caption { color: var(--color-muted-grey); font-size: var(--text-label); font-weight: 500; }
 .cards .tag {
+  display: inline-block;
   padding: 0;
   border: 0;
   font: 850 clamp(1.35rem, 2.4vw, 1.9rem)/1.05 var(--font-display);
+  font-variant-emoji: text;
   letter-spacing: -.04em;
+}
+
+/* Pixel-exact Minecraft 1.7-1.8 Unifont symbol glyphs */
+.mc-glyph-box {
+  position: relative;
+  display: inline-block;
+  line-height: 0;
+  vertical-align: baseline;
+}
+.mc-glyph {
+  display: inline-block;
+  width: auto;
+  height: 1rem;
+  vertical-align: -0.22em;
+  overflow: visible;
+  transition: filter .26s var(--expo-out);
+}
+.mc-glyph-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.cards .tag .mc-glyph-box { margin-inline: .04em; }
+.cards .tag .mc-glyph { height: 1.06em; vertical-align: -0.17em; }
+.shop-badge .mc-glyph { height: 1rem; vertical-align: -0.25em; }
+.tag-black .mc-glyph {
+  filter: drop-shadow(0 0 1px rgb(244 241 235 / 88%)) drop-shadow(0 0 2px rgb(244 241 235 / 36%));
 }
 
 .shop-card-top {
@@ -864,18 +896,18 @@ a:hover .link-arrow { transform: translateX(4px); }
     box-shadow .28s var(--expo-out);
 }
 .tag-card[data-tag-color="aqua"] { --tag-rgb: 85 255 255; }
-.tag-card[data-tag-color="dark-gray"] { --tag-rgb: 140 140 150; }
+.tag-card[data-tag-color="dark-gray"] { --tag-rgb: 120 120 132; }
 .tag-card[data-tag-color="gold"] { --tag-rgb: 255 170 0; }
-.tag-card[data-tag-color="dark-purple"] { --tag-rgb: 192 96 255; }
-.tag-card[data-tag-color="light-purple"] { --tag-rgb: 255 117 255; }
+.tag-card[data-tag-color="dark-purple"] { --tag-rgb: 185 56 185; }
+.tag-card[data-tag-color="light-purple"] { --tag-rgb: 255 85 255; }
 .tag-card[data-tag-color="yellow"] { --tag-rgb: 255 255 85; }
-.tag-card[data-tag-color="blue"] { --tag-rgb: 85 136 255; }
+.tag-card[data-tag-color="blue"] { --tag-rgb: 85 102 255; }
 .tag-card[data-tag-color="green"] { --tag-rgb: 85 255 85; }
-.tag-card[data-tag-color="gray"] { --tag-rgb: 184 184 184; }
-.tag-card[data-tag-color="white"] { --tag-rgb: 244 241 235; }
+.tag-card[data-tag-color="gray"] { --tag-rgb: 170 170 170; }
+.tag-card[data-tag-color="white"] { --tag-rgb: 255 255 255; }
 .tag-card[data-tag-color="black"] { --tag-rgb: 180 180 192; }
 .tag-card[data-tag-color="dark-green"] { --tag-rgb: 88 197 114; }
-.tag-card[data-tag-color="dark-red"] { --tag-rgb: 223 105 105; }
+.tag-card[data-tag-color="dark-red"] { --tag-rgb: 196 43 43; }
 .tag-card[data-tag-color="red"] { --tag-rgb: 255 85 85; }
 .tag-card.rank-showcase[data-tag-color] { --tag-rgb: 98 217 244; }
 
@@ -979,6 +1011,10 @@ a:hover .link-arrow { transform: translateX(4px); }
 .tag-card.shop-card-selected .tag {
   text-shadow: 0 0 16px rgb(var(--tag-rgb) / 36%);
 }
+.tag-card:focus-within .tag:not(.tag-black) .mc-glyph,
+.tag-card.shop-card-selected .tag:not(.tag-black) .mc-glyph {
+  filter: drop-shadow(0 0 10px rgb(var(--tag-rgb) / 38%));
+}
 .tag-card:focus-within .mc-chat-preview,
 .tag-card.shop-card-selected .mc-chat-preview {
   border-color: rgb(var(--tag-rgb) / 32%);
@@ -987,7 +1023,11 @@ a:hover .link-arrow { transform: translateX(4px); }
 }
 .tag-card:focus-within .mc-chat-prefix,
 .tag-card.shop-card-selected .mc-chat-prefix {
-  text-shadow: 0 0 10px rgb(var(--tag-rgb) / 42%);
+  text-shadow: 1px 1px 0 rgb(0 0 0 / 88%), 0 0 10px rgb(var(--tag-rgb) / 42%);
+}
+.tag-card:focus-within .mc-chat-prefix:not(.tag-black) .mc-glyph,
+.tag-card.shop-card-selected .mc-chat-prefix:not(.tag-black) .mc-glyph {
+  filter: drop-shadow(1px 1px 0 rgb(0 0 0 / 88%)) drop-shadow(0 0 7px rgb(var(--tag-rgb) / 44%));
 }
 
 .panel.card.tag-card.shop-card-selected {
@@ -1036,6 +1076,9 @@ a:hover .link-arrow { transform: translateX(4px); }
   .tag-card:hover .tag {
     text-shadow: 0 0 18px rgb(var(--tag-rgb) / 40%);
   }
+  .tag-card:hover .tag:not(.tag-black) .mc-glyph {
+    filter: drop-shadow(0 0 12px rgb(var(--tag-rgb) / 42%));
+  }
   .rank-showcase:hover .rank-brand-display {
     text-shadow: 0 0 20px rgb(var(--tag-rgb) / 38%);
   }
@@ -1052,7 +1095,10 @@ a:hover .link-arrow { transform: translateX(4px); }
     background: #101014;
   }
   .tag-card:hover .mc-chat-prefix {
-    text-shadow: 0 0 10px rgb(var(--tag-rgb) / 46%);
+    text-shadow: 1px 1px 0 rgb(0 0 0 / 88%), 0 0 10px rgb(var(--tag-rgb) / 46%);
+  }
+  .tag-card:hover .mc-chat-prefix:not(.tag-black) .mc-glyph {
+    filter: drop-shadow(1px 1px 0 rgb(0 0 0 / 88%)) drop-shadow(0 0 8px rgb(var(--tag-rgb) / 48%));
   }
 }
 
@@ -1067,11 +1113,30 @@ a:hover .link-arrow { transform: translateX(4px); }
   border-radius: var(--radius);
   background: #0d0d10;
   font: 500 .85rem/1.45 var(--font-mono);
+  font-variant-emoji: text;
   overflow-wrap: anywhere;
 }
-.mc-chat-prefix { font-weight: 750; }
-.mc-chat-name { color: #f4f1eb; }
-.mc-chat-msg { color: #b8b3aa; }
+.mc-chat-preview .mc-glyph-box { margin-inline: .05em; }
+.mc-chat-preview .mc-glyph {
+  height: 1rem;
+  vertical-align: -0.21em;
+  filter: drop-shadow(1px 1px 0 rgb(0 0 0 / 88%));
+}
+.mc-chat-preview .tag-black .mc-glyph {
+  filter: drop-shadow(0 0 1px rgb(244 241 235 / 88%)) drop-shadow(0 0 2px rgb(244 241 235 / 38%));
+}
+.mc-chat-prefix {
+  font-weight: 750;
+  text-shadow: 1px 1px 0 rgb(0 0 0 / 88%);
+}
+.mc-chat-name {
+  color: #ffffff;
+  text-shadow: 1px 1px 0 rgb(0 0 0 / 88%);
+}
+.mc-chat-msg {
+  color: #d8d5cf;
+  text-shadow: 1px 1px 0 rgb(0 0 0 / 88%);
+}
 .mc-chat-label {
   margin-left: auto;
   color: rgb(138 133 123 / 75%);
@@ -1602,7 +1667,8 @@ table.stats .elo { white-space: normal; }
   .tag-card .tag,
   .rank-brand-display,
   .tag-card .mc-chat-preview,
-  .tag-card .mc-nametag-sample {
+  .tag-card .mc-nametag-sample,
+  .mc-glyph {
     transition: none;
   }
 }

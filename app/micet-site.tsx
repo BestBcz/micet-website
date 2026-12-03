@@ -9,6 +9,7 @@ import { demoMatchPattern, matchUuidPattern } from "@/lib/micet-match-detail";
 import { ServerHome } from "./server-home";
 import { LiveShop, LiveOrders } from "./live-shop";
 import { enterCards, enterRows, useSlidingIndicator } from "./site-motion";
+import { McText } from "./mc-text";
 import { AnimatedNumber } from "./animated-number";
 import { MatchDetailPage } from "./match-detail";
 import serverLogo from "./micet-logo.png?inline";
@@ -472,12 +473,12 @@ function ShopPage({ linked, onOrder }: { linked?: Link | null; onOrder: (id: str
         >
           <span className="tag-card-corners" aria-hidden="true" />
           <h3 className="catalog-tag-name">
-            <span className={`tag tag-${item.color}`}>{display}</span>
+            <span className={`tag tag-${item.color}`}><McText text={display} /></span>
             <span className="catalog-tag-caption">{item.name} · {item.kind === "rank" ? "永久 Rank" : item.category}</span>
           </h3>
-          <p className="shop-desc">{item.description}</p>
+          <p className="shop-desc"><McText text={item.description} /></p>
           <div className="mc-chat-preview" aria-label={"游戏内效果预览：" + item.name}>
-            <span className={`mc-chat-prefix tag-${item.color}`}>{display}</span>
+            <span className={`mc-chat-prefix tag-${item.color}`}><McText text={display} /></span>
             <span className="mc-chat-name">{previewPlayer}:</span>
             <span className="mc-chat-msg">gg</span>
             <span className="mc-chat-label">预览</span>

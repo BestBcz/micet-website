@@ -12,6 +12,7 @@ import {
   type Link,
 } from "@/lib/micet-data";
 import { enterCards, useSlidingIndicator } from "./site-motion";
+import { McText } from "./mc-text";
 
 type Channel = "WECHAT_H5" | "ALIPAY_H5";
 type Product = CatalogItem & { amount: number | null };
@@ -167,14 +168,14 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
             <span className="shop-badge accent">唯一付费 Rank</span>
             <span className="shop-badge">永久有效</span>
           </div>
-          <span className="catalog-tag-caption">{rankItem.description}</span>
+          <span className="catalog-tag-caption"><McText text={rankItem.description} /></span>
         </div>
         {rankProduct?.amount ? <span className="shop-price">{price(rankProduct.amount)}</span> : null}
       </div>
 
       <div className="rank-preview-grid">
         <div className="mc-chat-preview" aria-label="Micet+ 聊天效果预览">
-          <span className="mc-chat-prefix tag-aqua">✦</span>
+          <span className="mc-chat-prefix tag-aqua"><McText text="✦" /></span>
           <span className="mc-chat-name tag-aqua">{previewName}:</span>
           <span className="mc-chat-msg">gg</span>
           <span className="mc-chat-label">聊天 1</span>
@@ -191,7 +192,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
         </div>
         <div className="mc-chat-preview mc-nametag-preview" aria-label="Micet+ 头顶效果预览">
           <span className="mc-nametag-sample">
-            <span className="mc-chat-prefix tag-aqua">✦</span>
+            <span className="mc-chat-prefix tag-aqua"><McText text="✦" /></span>
             <span className="mc-chat-name tag-aqua">{previewName}</span>
           </span>
           <span className="mc-chat-label">头顶标</span>
@@ -199,7 +200,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
       </div>
 
       {rankItem.perks && <ul className="rank-perks">
-        {rankItem.perks.map(perk => <li key={perk}>{perk}</li>)}
+        {rankItem.perks.map(perk => <li key={perk}><McText text={perk} /></li>)}
       </ul>}
 
       <div className="form-actions">
@@ -249,28 +250,28 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
           <div className="vstack shop-card-body">
             <div className="shop-card-top">
               <h3 className="catalog-tag-name">
-                <span className={"tag tag-" + tag.color}>{display}</span>
+                <span className={"tag tag-" + tag.color}><McText text={display} /></span>
                 <span className="catalog-tag-caption">{tag.name}</span>
               </h3>
               {product?.amount ? <span className="shop-price">{price(product.amount)}</span> : null}
             </div>
             <div className="shop-meta-row">
               {tag.borderless && <span className="shop-badge">无边框</span>}
-              {slotBadge && <span className="shop-badge accent">{slotBadge}</span>}
+              {slotBadge && <span className="shop-badge accent"><span><McText text={slotBadge} /></span></span>}
               {tag.stackable && <span className="shop-badge">可堆叠 ×{tag.stackable}</span>}
             </div>
-            <p className="shop-desc">{tag.description}</p>
+            <p className="shop-desc"><McText text={tag.description} /></p>
             <div className="mc-chat-preview" aria-label={"游戏内聊天效果预览：" + tag.name}>
-              <span className={"mc-chat-prefix tag-" + tag.color}>{display}</span>
+              <span className={"mc-chat-prefix tag-" + tag.color}><McText text={display} /></span>
               <span className="mc-chat-name">{previewName}:</span>
               <span className="mc-chat-msg">gg</span>
               <span className="mc-chat-label">聊天</span>
             </div>
             {showHeadPreview && <div className="mc-chat-preview mc-nametag-preview" aria-label={"游戏内头顶效果预览：" + tag.name}>
               <span className="mc-nametag-sample">
-                {head.prefix && <span className={"mc-chat-prefix tag-" + tag.color}>{head.prefix}</span>}
+                {head.prefix && <span className={"mc-chat-prefix tag-" + tag.color}><McText text={head.prefix} /></span>}
                 <span className="mc-chat-name">{previewName}</span>
-                {head.suffix && <span className={"mc-chat-prefix tag-" + tag.color}>{head.suffix}</span>}
+                {head.suffix && <span className={"mc-chat-prefix tag-" + tag.color}><McText text={head.suffix} /></span>}
               </span>
               <span className="mc-chat-label">头顶</span>
             </div>}
