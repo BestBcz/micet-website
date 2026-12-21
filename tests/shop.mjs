@@ -337,6 +337,8 @@ test("Tebex webhook validation, signature checks, headless checkout, delivery an
   const secret = "bridge-tebex-fixture-01234567890123456789";
   const webhookSecret = "tebex-webhook-secret-fixture-0123456789";
   const publicToken = "tbx-public-token-fixture";
+  const privateKey = "tbx-private-key-fixture";
+  const expectedAuth = "Basic " + Buffer.from(`${publicToken}:${privateKey}`).toString("base64");
   const baskets = new Map();
   let nextBasketNum = 1;
 
@@ -357,6 +359,7 @@ test("Tebex webhook validation, signature checks, headless checkout, delivery an
       MICET_PRICES_FEN: JSON.stringify({ "Micet+": 3800, Sakura: 1200, Heart: 600 }),
       TEBEX_WEBHOOK_SECRET: webhookSecret,
       TEBEX_PUBLIC_TOKEN: publicToken,
+      TEBEX_PRIVATE_KEY: privateKey,
       TEBEX_PACKAGES: JSON.stringify({ "Micet+": "6276316", Sakura: "pkg_sakura_1" }),
       TEBEX_HEADLESS_URL: "https://headless.tebex.test",
       TEBEX_ALLOWED_IPS: "18.209.80.3,54.87.231.232",
@@ -365,6 +368,7 @@ test("Tebex webhook validation, signature checks, headless checkout, delivery an
       const url = new URL(req.url);
       assert.equal(url.origin, "https://headless.tebex.test");
       if (req.method === "POST" && url.pathname === `/api/accounts/${publicToken}/baskets`) {
+        assert.equal(req.headers.get("authorization"), expectedAuth);
         const input = JSON.parse(await req.text());
         assert.equal(input.complete_url, origin + "/api/payments/return");
         assert.equal(input.cancel_url, origin + "/#orders");

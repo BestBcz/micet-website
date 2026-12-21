@@ -18,6 +18,7 @@ declare namespace Cloudflare {
     XD_CHANNELS?: string;
     TEBEX_WEBHOOK_SECRET?: string;
     TEBEX_PUBLIC_TOKEN?: string;
+    TEBEX_PRIVATE_KEY?: string;
     TEBEX_PACKAGES?: string;
     TEBEX_HEADLESS_URL?: string;
     TEBEX_CASHIER_ORIGIN?: string;

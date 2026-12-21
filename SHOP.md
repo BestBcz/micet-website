@@ -89,6 +89,8 @@ npm start -- --port 8787
 TEBEX_WEBHOOK_SECRET=<Tebex Webhook Secret>
 # 站内 Headless 结账必填：Integrations -> API Keys 中的 Public Token
 TEBEX_PUBLIC_TOKEN=<Tebex Public Token>
+# 强烈推荐：Integrations -> API Keys 中的 Private Key（开启后建单会携带 Basic Auth 与买家真实 IP，方便识别国内支付宝/微信支付；留空也可运行但不传买家 IP）
+TEBEX_PRIVATE_KEY=<Tebex Private Key>
 # 站内 Headless 结账必填：商品 SKU 到 Tebex Package ID 的 JSON 映射
 TEBEX_PACKAGES='{"Micet+":"6276316","Sakura":"6276317"}'
 # 选填：启用官方来源 IP 白名单（留空时仅依赖 X-Signature HMAC-SHA256 验签）

@@ -135,7 +135,7 @@ export async function readTebexWebhook(request: Request): Promise<TebexWebhookEv
   };
 }
 
-async function tebexJson(path: string, body?: Fields): Promise<{ status: number; data: Fields | null }> {
+async function tebexJson(path: string, body?: Fields, authHeader?: string): Promise<{ status: number; data: Fields | null; raw: string }> {
   const url = headlessBaseUrl() + path;
   const response = await fetch(url, {
     method: body ? "POST" : "GET",
@@ -144,6 +144,7 @@ async function tebexJson(path: string, body?: Fields): Promise<{ status: number;
     signal: AbortSignal.timeout(10_000),
     headers: {
       Accept: "application/json",
+      ...(authHeader ? { Authorization: authHeader } : {}),
       ...(body ? { "Content-Type": "application/json" } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
@@ -158,7 +159,19 @@ async function tebexJson(path: string, body?: Fields): Promise<{ status: number;
       if (value && typeof value === "object" && !Array.isArray(value)) parsed = value as Fields;
     } catch { /* Non-JSON gateway error. */ }
   }
-  return { status: response.status, data: parsed };
+  return { status: response.status, data: parsed, raw: text };
+}
+
+function tebexErrorDetail(res: { status: number; data: Fields | null; raw: string }): string {
+  const detail = res.data?.detail ?? res.data?.message ?? res.data?.error ?? res.data?.title;
+  if (typeof detail === "string" && detail.trim()) return detail.trim().slice(0, 160);
+  return res.raw.trim().slice(0, 160) || "HTTP " + res.status;
+}
+
+function tebexBasicAuth(token: string): string | undefined {
+  const privateKey = env.TEBEX_PRIVATE_KEY?.trim();
+  if (!privateKey) return undefined;
+  return "Basic " + btoa(token + ":" + privateKey);
 }
 
 function extractCheckoutUrl(payload: Fields | null): string | null {
@@ -178,25 +191,30 @@ export async function createTebexBasket(input: {
 }): Promise<{ ident: string; checkoutUrl: string }> {
   const token = env.TEBEX_PUBLIC_TOKEN?.trim();
   if (!token) throw new RequestError(503, "Tebex 公共令牌未配置。");
+  const auth = tebexBasicAuth(token);
 
-  const created = await tebexJson("/api/accounts/" + encodeURIComponent(token) + "/baskets", {
+  const basketBody: Fields = {
     username: input.player,
     complete_url: new URL("/api/payments/return", input.siteOrigin).href,
     cancel_url: new URL("/#orders", input.siteOrigin).href,
     complete_auto_redirect: true,
-    ip_address: input.ip,
+    ...(auth ? { ip_address: input.ip } : {}),
     custom: {
       orderId: input.orderId,
       uuid: input.uuid,
       sku: input.sku,
     },
-  });
+  };
+  const created = await tebexJson("/api/accounts/" + encodeURIComponent(token) + "/baskets", basketBody, auth);
   if (created.status < 200 || created.status >= 300) {
-    throw new RequestError(502, "Tebex 创建订单失败，请稍后重试。");
+    const detail = tebexErrorDetail(created);
+    console.error("Tebex create basket failed", created.status, detail);
+    throw new RequestError(503, `Tebex 创建订单失败（HTTP ${created.status}）：${detail}`);
   }
   const ident = (created.data?.data as Fields | undefined)?.ident;
   if (typeof ident !== "string" || !ident) {
-    throw new RequestError(502, "Tebex 未返回有效的购物车编号。");
+    console.error("Tebex create basket missing ident", created.raw.slice(0, 200));
+    throw new RequestError(503, "Tebex 未返回有效的购物车编号。");
   }
 
   const updated = await tebexJson("/api/baskets/" + encodeURIComponent(ident) + "/packages", {
@@ -207,7 +225,9 @@ export async function createTebexBasket(input: {
     },
   });
   if (updated.status < 200 || updated.status >= 300) {
-    throw new RequestError(502, "Tebex 添加商品失败，请检查套餐配置。");
+    const detail = tebexErrorDetail(updated);
+    console.error("Tebex add package failed", updated.status, detail);
+    throw new RequestError(503, `Tebex 添加商品失败（HTTP ${updated.status}）：${detail}`);
   }
 
   let checkoutUrl = extractCheckoutUrl(updated.data) ?? extractCheckoutUrl(created.data);
@@ -215,7 +235,10 @@ export async function createTebexBasket(input: {
     const fetched = await getTebexBasket(ident);
     checkoutUrl = fetched?.checkoutUrl ?? null;
   }
-  if (!checkoutUrl) throw new RequestError(502, "Tebex 收银台地址无效。");
+  if (!checkoutUrl) {
+    console.error("Tebex checkout URL missing", ident);
+    throw new RequestError(503, "Tebex 收银台地址无效。");
+  }
   return { ident, checkoutUrl };
 }
 
@@ -224,9 +247,12 @@ export async function getTebexBasket(ident: string): Promise<{ complete: boolean
   if (!token) return null;
   const response = await tebexJson(
     "/api/accounts/" + encodeURIComponent(token) + "/baskets/" + encodeURIComponent(ident),
+    undefined,
+    tebexBasicAuth(token),
   );
   if (response.status === 404) return null;
   if (response.status < 200 || response.status >= 300) {
+    console.error("Tebex get basket failed", response.status, tebexErrorDetail(response));
     throw new RequestError(502, "Tebex 订单状态查询失败。");
   }
   const data = response.data?.data as Fields | undefined;
