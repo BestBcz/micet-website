@@ -14,8 +14,8 @@ import {
 import { enterCards, useSlidingIndicator } from "./site-motion";
 import { McText } from "./mc-text";
 
-type Channel = "WECHAT_H5" | "ALIPAY_H5";
-type Product = CatalogItem & { amount: number | null };
+type Channel = "WECHAT_H5" | "ALIPAY_H5" | "TEBEX";
+type Product = CatalogItem & { amount: number | null; tebex?: boolean };
 type Offer = { products: Product[]; channels: Channel[] };
 type Purchase = {
   id: string; player: string; sku: string; amount: number; channel: Channel;
@@ -24,7 +24,7 @@ type Purchase = {
 type TagFilter = (typeof tagCategoryTabs)[number]["id"];
 type SwitchDirection = "initial" | "forward" | "backward";
 
-const label: Record<Channel, string> = { WECHAT_H5: "微信支付", ALIPAY_H5: "支付宝" };
+const label: Record<Channel, string> = { WECHAT_H5: "微信支付", ALIPAY_H5: "支付宝", TEBEX: "Tebex 在线支付" };
 const states: Record<string, string> = {
   pending: "待付款", paid: "已付款，等待游戏发放", delivered: "已到账", review: "发放待人工核查",
   closed: "已关闭", failed: "支付失败", duplicate: "重复付款，待人工处理", refunded: "已退款", refund_review: "退款待人工核查",
@@ -54,8 +54,16 @@ function Cashier({ order }: { order: Purchase }) {
     <div className="qr-frame">
       <img src={image} alt={label[order.channel] + "付款二维码"} width={210} height={210} />
     </div>
-    <a className="btn primary" href={order.pay_url} rel="noreferrer" referrerPolicy="no-referrer">打开{label[order.channel]}收银台</a>
-    <small className="label">{order.channel === "WECHAT_H5" ? "请用微信扫码，或在微信内打开收银台。" : "请用支付宝扫码或打开收银台。"}</small>
+    <a className="btn primary" href={order.pay_url} rel="noreferrer" referrerPolicy="no-referrer">
+      {order.channel === "TEBEX" ? "打开 Tebex 收银台" : `打开${label[order.channel]}收银台`}
+    </a>
+    <small className="label">
+      {order.channel === "TEBEX"
+        ? "请点击打开 Tebex 收银台（支持支付宝、微信支付及银行卡），或手机扫码打开。"
+        : order.channel === "WECHAT_H5"
+          ? "请用微信扫码，或在微信内打开收银台。"
+          : "请用支付宝扫码或打开收银台。"}
+    </small>
   </div>;
 }
 
@@ -129,6 +137,8 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
   const rankProduct = offer?.products.find(i => i.name === rankItem.name);
   const rankSelected = selected?.name === rankItem.name;
   const visibleTags = filter === "all" ? tagItems : tagItems.filter(item => item.category === filter);
+  const channelsFor = (product?: Product) => (offer?.channels ?? []).filter(c => c !== "TEBEX" || product?.tebex);
+  const selectedChannels = channelsFor(selected);
 
   function switchFilter(next: TagFilter) {
     setFilterState(previous => {
@@ -204,7 +214,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
       </ul>}
 
       <div className="form-actions">
-        {rankProduct?.amount && offer?.channels.length
+        {rankProduct?.amount && channelsFor(rankProduct).length
           ? <button className="btn primary" disabled={busy} onClick={() => { select(rankProduct); setRecipient(undefined); setError(""); }}>
             {rankSelected ? "已选 Micet+" : "购买 Micet+"}
           </button>
@@ -276,7 +286,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
               <span className="mc-chat-label">头顶</span>
             </div>}
           </div>
-          {product?.amount && offer?.channels.length
+          {product?.amount && channelsFor(product).length
             ? <button className={isSelected ? "btn primary" : "btn"} disabled={busy} onClick={() => { select(product); setRecipient(undefined); setError(""); }}>
               {isSelected ? "已选 " + tag.name : "购买 " + tag.name}
             </button>
@@ -324,7 +334,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
               placeholder="再次输入查询密码" onChange={e => setConfirm(e.target.value)} minLength={5} maxLength={128} required />
           </div>
           <div className="form-actions">
-            {offer?.channels.map(c => <button key={c} value={c} disabled={busy} className="btn primary">{label[c]}</button>)}
+            {selectedChannels.map(c => <button key={c} value={c} disabled={busy} className="btn primary">{label[c]}</button>)}
           </div>
         </form>
       </>}

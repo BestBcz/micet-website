@@ -64,6 +64,7 @@ npm start -- --port 8787
 | GET | `/api/micet/shop`、`/api/micet/orders`、`/api/payments/return` | 商品、当前买家的订单、从收银台返回订单页 |
 | POST | `/api/micet/recipient`、`/api/micet/checkout`、`/api/micet/order-lookup`、`/api/micet/continue-payment` | 收货角色核验、下单、订单查询和继续付款 |
 | POST | `/api/payments/xiaodou` | 小豆服务端回调，允许直接到源站，对该路径免浏览器挑战及登录拦截 |
+| POST | `/api/payments/tebex` | Tebex Webhook 回调（来源 IP `18.209.80.3`、`54.87.231.232`），允许直接到源站，免浏览器挑战及登录拦截 |
 
 `/api/payments/reconcile` 只供网站启动进程在 VPS 本机调用，公网规则可拦截这个路径。实际买家地址由 Tunnel 随请求提供，请保留 `CF-Connecting-IP`。应用通过平台签名验证回调，再按商户单号和金额入账。
 
@@ -76,3 +77,31 @@ npm start -- --port 8787
 从「我的订单」复制商户订单号，在小豆后台对账。支付失败或关闭后平台迟到确认收款，网站仍可处理。同一 Tag 出现两笔不同的已付款订单时，重复款会进入人工处理。提交退款使用商户已有的平台流程，网站接收退款结果。足额退款若早于首次领取任务，会取消发货。部分退款、已发货退款或可能已发放的退款进入人工核查，由服主管理退款和玩家权益；自动流程不会扣除已拥有的 Tag。
 
 如网站中断较久，恢复后检查订单和平台日对账单，尤其核对已发货后的退款。平台重试耗尽的退款通知需凭订单号向平台申请补推。[小豆退款与对账](https://xdfair.cn/docs/refund-reconciliation/)
+
+## 4. Tebex 支付与 Webhook 配置
+
+支持单独使用 Tebex（清空 `XD_CHANNELS` 即可关闭小豆渠道）或与小豆并存。无需额外数据库迁移。
+
+在仓库外的私有 `.dev.vars` 中加入以下环境变量（重新 `npm run build` 后安装到 `dist/server/.dev.vars` 并重启网站）：
+
+```dotenv
+# 必填：Tebex Dashboard -> Integrations -> Webhooks 页面获取的 Secret Key（建议重置后填入）
+TEBEX_WEBHOOK_SECRET=<Tebex Webhook Secret>
+# 站内 Headless 结账必填：Integrations -> API Keys 中的 Public Token
+TEBEX_PUBLIC_TOKEN=<Tebex Public Token>
+# 站内 Headless 结账必填：商品 SKU 到 Tebex Package ID 的 JSON 映射
+TEBEX_PACKAGES='{"Micet+":"6276316","Sakura":"6276317"}'
+# 选填：启用官方来源 IP 白名单（留空时仅依赖 X-Signature HMAC-SHA256 验签）
+TEBEX_ALLOWED_IPS=18.209.80.3,54.87.231.232
+# 选填：留空默认 https://headless.tebex.io
+TEBEX_HEADLESS_URL=
+# 选填：限定收银台域名（如 https://pay.tebex.io）
+TEBEX_CASHIER_ORIGIN=
+```
+
+部署并重启网站后，在 Tebex 后台 **Integrations -> Webhooks -> Add Endpoint** 中填写：
+
+* **Endpoint URL**：`https://micet.cc.cd/api/payments/tebex`
+* **Webhook Types**：勾选 `Payment Completed`、`Payment Declined`、`Payment Refunded`、`Payment Dispute Opened`（以及可选的 `Payment Dispute Won`、`Payment Dispute Lost`）
+
+添加后在列表点击 **Validate**，网站会先校验 `X-Signature`（`HMAC-SHA256(secret, hex(SHA-256(rawBody)))`），验证通过后返回 `200 OK` 与 `{"id":"<event_id>"}` 完成握手。同时确认 Cloudflare WAF 对 `POST /api/payments/tebex` 放行且免浏览器质询。

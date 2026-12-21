@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHash, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { createHash, createHmac, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
@@ -330,4 +330,214 @@ test("signed checkout, order isolation, reconciliation, delivery leases and refu
   assert.equal(tagDeliver.payload.sku,"Sakura");
   await receipt(tagDeliver,"ok");
   assert.equal((await orders()).find(o=>o.id===sakuraOrder.id).status,"delivered");
+});
+
+test("Tebex webhook validation, signature checks, headless checkout, delivery and refunds", async t => {
+  const origin = "https://shop.test";
+  const secret = "bridge-tebex-fixture-01234567890123456789";
+  const webhookSecret = "tebex-webhook-secret-fixture-0123456789";
+  const publicToken = "tbx-public-token-fixture";
+  const baskets = new Map();
+  let nextBasketNum = 1;
+
+  const root = resolve("dist/server");
+  const config = JSON.parse(await readFile(resolve(root, "wrangler.json"), "utf8"));
+  const files = (await readdir(root, { recursive: true })).filter(f => /\.m?js$/.test(f));
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modulesRoot: root,
+    modules: [config.main, ...files.filter(f => f !== config.main)].map(f => ({ type: "ESModule", path: resolve(root, f) })),
+    compatibilityDate: config.compatibility_date,
+    compatibilityFlags: config.compatibility_flags,
+    d1Databases: { DB: "shop-tebex" },
+    bindings: {
+      MICET_SELF_HOSTED: "1",
+      MICET_SITE_ORIGIN: origin,
+      MICET_BRIDGE_SECRET: secret,
+      MICET_RECONCILE_TOKEN: "local-scheduler",
+      MICET_PRICES_FEN: JSON.stringify({ "Micet+": 3800, Sakura: 1200, Heart: 600 }),
+      TEBEX_WEBHOOK_SECRET: webhookSecret,
+      TEBEX_PUBLIC_TOKEN: publicToken,
+      TEBEX_PACKAGES: JSON.stringify({ "Micet+": "6276316", Sakura: "pkg_sakura_1" }),
+      TEBEX_HEADLESS_URL: "https://headless.tebex.test",
+      TEBEX_ALLOWED_IPS: "18.209.80.3,54.87.231.232",
+    },
+    outboundService: async req => {
+      const url = new URL(req.url);
+      assert.equal(url.origin, "https://headless.tebex.test");
+      if (req.method === "POST" && url.pathname === `/api/accounts/${publicToken}/baskets`) {
+        const input = JSON.parse(await req.text());
+        assert.equal(input.complete_url, origin + "/api/payments/return");
+        assert.equal(input.cancel_url, origin + "/#orders");
+        assert.equal(input.ip_address, "8.8.8.8");
+        const ident = `tbx-basket-${nextBasketNum++}`;
+        const record = { ident, complete: false, packages: [], custom: input.custom, username: input.username, checkout: `https://pay.tebex.io/${ident}` };
+        baskets.set(ident, record);
+        return Response.json({ data: { ident, complete: false, links: { checkout: record.checkout } } });
+      }
+      const addMatch = url.pathname.match(/^\/api\/baskets\/([^/]+)\/packages$/);
+      if (req.method === "POST" && addMatch) {
+        const record = baskets.get(addMatch[1]);
+        if (!record) return Response.json({ error: "not found" }, { status: 404 });
+        const input = JSON.parse(await req.text());
+        record.packages.push(input);
+        return Response.json({ data: { ident: record.ident, complete: record.complete, links: { checkout: record.checkout } } });
+      }
+      const getMatch = url.pathname.match(new RegExp(`^/api/accounts/${publicToken}/baskets/([^/]+)$`));
+      if (req.method === "GET" && getMatch) {
+        const record = baskets.get(getMatch[1]);
+        if (!record) return Response.json({ error: "not found" }, { status: 404 });
+        return Response.json({ data: { ident: record.ident, complete: record.complete, links: record.complete ? {} : { checkout: record.checkout } } });
+      }
+      return Response.json({ error: "unexpected" }, { status: 404 });
+    },
+  }));
+  t.after(() => mf.dispose());
+
+  const db = await mf.getD1Database("DB");
+  for (const file of (await readdir("drizzle")).filter(f => f.endsWith(".sql")).sort()) {
+    for (const sql of (await readFile("drizzle/" + file, "utf8")).split("--> statement-breakpoint").map(v => v.trim()).filter(Boolean)) {
+      await db.prepare(sql).run();
+    }
+  }
+
+  const tebexSign = raw => createHmac("sha256", webhookSecret).update(hash(raw)).digest("hex");
+  const sendTebexWebhook = (payload, { ip = "18.209.80.3", sig } = {}) => {
+    const raw = JSON.stringify(payload);
+    return mf.dispatchFetch(origin + "/api/payments/tebex", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "CF-Connecting-IP": ip,
+        "X-Signature": sig ?? tebexSign(raw),
+      },
+      body: raw,
+    });
+  };
+
+  // 1. Endpoint validation handshake + IP & signature guards
+  const validationId = "2c116b11-1110-91e0-b266-b792c8da5f11";
+  const validationPayload = { id: validationId, type: "validation.webhook", date: new Date().toISOString(), subject: {} };
+  assert.equal((await sendTebexWebhook(validationPayload, { ip: "1.2.3.4" })).status, 404);
+  assert.equal((await sendTebexWebhook(validationPayload, { sig: "0".repeat(64) })).status, 401);
+  const validRes = await sendTebexWebhook(validationPayload);
+  assert.equal(validRes.status, 200);
+  assert.deepEqual(await validRes.json(), { id: validationId });
+
+  // Unmatched test webhook returns 200 ignored instead of failing
+  const ignoredRes = await sendTebexWebhook({ id: randomUUID(), type: "payment.completed", subject: { transaction_id: "tbx-test" } });
+  assert.equal(ignoredRes.status, 200);
+  assert.deepEqual(await ignoredRes.json(), { ok: true, ignored: true });
+
+  // 2. Catalog exposes TEBEX channel and per-product package flag
+  const http = (path, body, headers = {}) => mf.dispatchFetch(origin + "/api/" + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { Origin: origin, "Content-Type": "application/json", ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const sessions = new WeakMap();
+  const jsonReq = async (path, body, headers, status = 200) => {
+    const saved = headers && sessions.get(headers);
+    const r = await http(path, body, saved ? { ...headers, Cookie: [headers.Cookie, saved].filter(Boolean).join("; ") } : headers);
+    const cookie = r.headers.get("Set-Cookie");
+    if (headers && cookie?.startsWith("__Host-micet-lookup=")) sessions.set(headers, cookie.split(";")[0]);
+    const j = await r.json();
+    assert.equal(r.status, status, JSON.stringify(j));
+    return j;
+  };
+  const shopData = await jsonReq("micet/shop");
+  assert.deepEqual(shopData.channels, ["TEBEX"]);
+  assert.equal(shopData.products.find(p => p.name === "Micet+").tebex, true);
+  assert.equal(shopData.products.find(p => p.name === "Heart").tebex, false);
+
+  // 3. Checkout with TEBEX channel -> Headless basket -> webhook completed -> bridge delivery -> refund & dispute
+  const uuid = randomUUID();
+  const token = "11".repeat(32);
+  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(token), uuid, "TebexBuyer", Date.now() + 3600_000).run();
+  const auth = { Cookie: "__Host-micet-session=" + token, "CF-Connecting-IP": "8.8.8.8" };
+  const bridge = (action, body) => jsonReq("bridge/" + action, body, { "X-Micet-Bridge": secret });
+  const buyerKeys = { contact: "987654321", password: "tebex-order-password" };
+
+  await bridge("poll", { shop: 2 });
+  assert((await jsonReq("micet/checkout", { ...buyerKeys, sku: "Micet+", amount: 3800, channel: "TEBEX" }, auth, 202)).checking);
+  const checkJob = (await bridge("poll", { shop: 2 })).job;
+  await bridge("receipt", { id: checkJob.id, lease: checkJob.lease, outcome: "ok", data: { uuid, player: "TebexBuyer", owned: false } });
+
+  // Unmapped SKU on TEBEX fails cleanly
+  await jsonReq("micet/checkout", { ...buyerKeys, sku: "Heart", amount: 600, channel: "TEBEX" }, auth, 202);
+  const heartJob = (await bridge("poll", { shop: 2 })).job;
+  await bridge("receipt", { id: heartJob.id, lease: heartJob.lease, outcome: "ok", data: { uuid, player: "TebexBuyer", owned: false } });
+  await jsonReq("micet/checkout", { ...buyerKeys, sku: "Heart", amount: 600, channel: "TEBEX" }, auth, 400);
+
+  const created = await jsonReq("micet/checkout", { ...buyerKeys, sku: "Micet+", amount: 3800, channel: "TEBEX" }, auth, 200);
+  const order = created.order;
+  assert.equal(order.channel, "TEBEX");
+  assert.equal(order.status, "pending");
+  assert.equal(order.pay_url, "https://pay.tebex.io/tbx-basket-1");
+
+  // Package mismatch on completed webhook is rejected
+  const badPkgRes = await sendTebexWebhook({
+    id: randomUUID(),
+    type: "payment.completed",
+    subject: { transaction_id: "tbx-bad", status: { id: 1, description: "Complete" }, custom: { orderId: order.id }, products: [{ id: 999999, quantity: 1 }] },
+  });
+  assert.equal(badPkgRes.status, 409);
+
+  // Valid payment.completed webhook + replay idempotency
+  const completeEvent = {
+    id: randomUUID(),
+    type: "payment.completed",
+    subject: {
+      transaction_id: "tbx-26929122a56954-0e15be",
+      status: { id: 1, description: "Complete" },
+      custom: { orderId: order.id },
+      products: [{ id: 6276316, name: "Micet+", quantity: 1 }],
+    },
+  };
+  assert.equal((await sendTebexWebhook(completeEvent)).status, 200);
+  assert.equal((await sendTebexWebhook(completeEvent)).status, 200);
+
+  const deliverJob = (await bridge("poll", { shop: 2 })).job;
+  assert.equal(deliverJob.id, order.id);
+  assert.equal(deliverJob.kind, "shop-deliver");
+  await bridge("receipt", { id: deliverJob.id, lease: deliverJob.lease, outcome: "ok" });
+
+  const afterDelivery = (await jsonReq("micet/orders", undefined, auth)).orders.find(o => o.id === order.id);
+  assert.equal(afterDelivery.status, "delivered");
+  assert.equal(afterDelivery.detail, "Tebex tbx-26929122a56954-0e15be");
+
+  // Dispute and refund after delivery enter refund_review
+  const disputeRes = await sendTebexWebhook({
+    id: randomUUID(),
+    type: "payment.dispute.opened",
+    subject: { transaction_id: "tbx-26929122a56954-0e15be", custom: { orderId: order.id } },
+  });
+  assert.equal(disputeRes.status, 200);
+  assert.equal((await jsonReq("micet/orders", undefined, auth)).orders.find(o => o.id === order.id).status, "refund_review");
+
+  // Second SKU: declined + reconcile fallback completion
+  assert((await jsonReq("micet/checkout", { ...buyerKeys, sku: "Sakura", amount: 1200, channel: "TEBEX" }, auth, 202)).checking);
+  const sakuraCheck = (await bridge("poll", { shop: 2 })).job;
+  await bridge("receipt", { id: sakuraCheck.id, lease: sakuraCheck.lease, outcome: "ok", data: { uuid, player: "TebexBuyer", owned: false } });
+  const sakuraOrder = (await jsonReq("micet/checkout", { ...buyerKeys, sku: "Sakura", amount: 1200, channel: "TEBEX" }, auth, 200)).order;
+  assert.equal((await sendTebexWebhook({
+    id: randomUUID(),
+    type: "payment.declined",
+    subject: { transaction_id: "tbx-dec", custom: { orderId: sakuraOrder.id } },
+  })).status, 200);
+  assert.equal((await jsonReq("micet/orders", undefined, auth)).orders.find(o => o.id === sakuraOrder.id).status, "failed");
+
+  // Reconcile catches a basket completed even if webhook was missed, and refund cancels un-leased delivery
+  baskets.get("tbx-basket-2").complete = true;
+  await db.prepare("UPDATE shop_orders SET next_check=0 WHERE id=?").bind(sakuraOrder.id).run();
+  await jsonReq("payments/reconcile", {}, { Authorization: "Bearer local-scheduler" });
+  assert.equal((await jsonReq("micet/orders", undefined, auth)).orders.find(o => o.id === sakuraOrder.id).status, "paid");
+
+  const refundRes = await sendTebexWebhook({
+    id: randomUUID(),
+    type: "payment.refunded",
+    subject: { transaction_id: "tbx-sakura-ref", custom: { orderId: sakuraOrder.id } },
+  });
+  assert.equal(refundRes.status, 200);
+  assert.equal((await jsonReq("micet/orders", undefined, auth)).orders.find(o => o.id === sakuraOrder.id).status, "refunded");
+  assert.equal((await bridge("poll", { shop: 2 })).job, null);
 });

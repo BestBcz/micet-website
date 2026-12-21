@@ -16,6 +16,12 @@ declare namespace Cloudflare {
     XD_PLATFORM_KEYS?: string;
     XD_CASHIER_ORIGIN?: string;
     XD_CHANNELS?: string;
+    TEBEX_WEBHOOK_SECRET?: string;
+    TEBEX_PUBLIC_TOKEN?: string;
+    TEBEX_PACKAGES?: string;
+    TEBEX_HEADLESS_URL?: string;
+    TEBEX_CASHIER_ORIGIN?: string;
+    TEBEX_ALLOWED_IPS?: string;
     MICET_PRICES_FEN?: string;
     MICET_PRICE_MICET_PLUS_FEN?: string;
     MICET_PRICE_VAPE_FEN?: string;
