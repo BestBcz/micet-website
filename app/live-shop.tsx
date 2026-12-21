@@ -14,17 +14,23 @@ import {
 import { enterCards, useSlidingIndicator } from "./site-motion";
 import { McText } from "./mc-text";
 
-type Channel = "WECHAT_H5" | "ALIPAY_H5" | "TEBEX";
+type Channel = "KPAY" | "TEBEX";
 type Product = CatalogItem & { amount: number | null; tebex?: boolean };
 type Offer = { products: Product[]; channels: Channel[] };
 type Purchase = {
-  id: string; player: string; sku: string; amount: number; channel: Channel;
+  id: string; player: string; sku: string; amount: number; channel: string;
   status: string; pay_url: string | null; qr_url: string | null; expires_at: number | null;
 };
 type TagFilter = (typeof tagCategoryTabs)[number]["id"];
 type SwitchDirection = "initial" | "forward" | "backward";
 
-const label: Record<Channel, string> = { WECHAT_H5: "微信支付", ALIPAY_H5: "支付宝", TEBEX: "Tebex 在线支付" };
+const channelLabels: Record<string, string> = {
+  KPAY: "支付宝 / 微信支付",
+  TEBEX: "Tebex 在线支付",
+  WECHAT_H5: "微信支付（旧渠道）",
+  ALIPAY_H5: "支付宝（旧渠道）",
+};
+const channelName = (channel: string) => channelLabels[channel] ?? channel;
 const states: Record<string, string> = {
   pending: "待付款", paid: "已付款，等待游戏发放", delivered: "已到账", review: "发放待人工核查",
   closed: "已关闭", failed: "支付失败", duplicate: "重复付款，待人工处理", refunded: "已退款", refund_review: "退款待人工核查",
@@ -49,20 +55,22 @@ function Cashier({ order }: { order: Purchase }) {
     qr.make();
     return qr.createDataURL(5, 20);
   }, [material]);
-  if (!order.pay_url || !image) return <p className="muted">当前没有可用的付款码。点击「继续付款」检查原订单。</p>;
+  if (!order.pay_url || !image) {
+    return order.channel === "WECHAT_H5" || order.channel === "ALIPAY_H5"
+      ? <p className="muted">该旧支付渠道已下线，请点击下方「关闭订单」后重新下单。</p>
+      : <p className="muted">当前没有可用的收银台链接。点击「继续付款」检查原订单。</p>;
+  }
   return <div className="qr-card">
     <div className="qr-frame">
-      <img src={image} alt={label[order.channel] + "付款二维码"} width={210} height={210} />
+      <img src={image} alt={channelName(order.channel) + "收银台二维码"} width={210} height={210} />
     </div>
     <a className="btn primary" href={order.pay_url} rel="noreferrer" referrerPolicy="no-referrer">
-      {order.channel === "TEBEX" ? "打开 Tebex 收银台" : `打开${label[order.channel]}收银台`}
+      {order.channel === "TEBEX" ? "打开 Tebex 收银台" : "打开收银台（支付宝 / 微信）"}
     </a>
     <small className="label">
       {order.channel === "TEBEX"
         ? "请点击打开 Tebex 收银台（支持支付宝、微信支付及银行卡），或手机扫码打开。"
-        : order.channel === "WECHAT_H5"
-          ? "请用微信扫码，或在微信内打开收银台。"
-          : "请用支付宝扫码或打开收银台。"}
+        : "请点击打开凯支付托管收银台选择支付宝或微信付款，也可手机扫码打开。"}
     </small>
   </div>;
 }
@@ -299,7 +307,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
       <div className="step-track" aria-label="购买步骤">
         <span className={"step-item " + (recipient ? "done" : "active")}><span className="step-num">01</span>核验收货角色</span>
         <span className={"step-item " + (recipient ? "active" : "")}><span className="step-num">02</span>设置查询密码</span>
-        <span className="step-item"><span className="step-num">03</span>扫码支付发奖</span>
+        <span className="step-item"><span className="step-num">03</span>支付并自动发奖</span>
       </div>
       <div className="shop-card-top">
         <h2>购买 {selected.name} {selected.kind === "rank" ? "· 永久 Rank" : "· 永久称号"}</h2>
@@ -334,7 +342,7 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
               placeholder="再次输入查询密码" onChange={e => setConfirm(e.target.value)} minLength={5} maxLength={128} required />
           </div>
           <div className="form-actions">
-            {selectedChannels.map(c => <button key={c} value={c} disabled={busy} className="btn primary">{label[c]}</button>)}
+            {selectedChannels.map(c => <button key={c} value={c} disabled={busy} className="btn primary">{channelName(c)}</button>)}
           </div>
         </form>
       </>}
@@ -462,7 +470,7 @@ export function LiveOrders({ linked, focus }: { linked?: Link | null; focus?: st
             <h2>{o.sku} · {price(o.amount)}</h2>
             <span className={"status-chip " + o.status} role="status">{states[o.status] ?? "待核查"}</span>
           </div>
-          <p>{o.player} · 永久解锁 · {label[o.channel]}</p>
+          <p>{o.player} · 永久解锁 · {channelName(o.channel)}</p>
           {o.status === "paid" && <small className="label">正在向收货角色发放，离线也可到账。</small>}
           {o.status === "pending" && <>
             <button className="btn" onClick={() => expand((expanded ?? orders[0].id) === o.id ? "" : o.id)}>

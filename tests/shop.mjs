@@ -1,335 +1,724 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createHash, createHmac, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { resolve } from "node:path";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import miniflarePkg from "miniflare";
+const { Miniflare, convertV4MiniflareOptions } = miniflarePkg;
+const mfOptions = opts => (typeof convertV4MiniflareOptions === "function" ? convertV4MiniflareOptions(opts) : opts);
 
 const hash = v => createHash("sha256").update(v).digest("hex");
-const now = () => String(Math.floor(Date.now()/1000));
-const keyPair = () => generateKeyPairSync("rsa",{modulusLength:2048,privateKeyEncoding:{format:"pem",type:"pkcs8"},publicKeyEncoding:{format:"pem",type:"spki"}});
-const merchant = keyPair(), provider = keyPair();
-const signLines = (lines, key) => sign("sha256",Buffer.from(lines.join("\n")),key).toString("base64");
+const hmacHex = (secret, message) => createHmac("sha256", secret).update(message).digest("hex");
+const nowSec = () => String(Math.floor(Date.now() / 1000));
 
-test("signed checkout, order isolation, reconciliation, delivery leases and refunds",async t=>{
-  const origin="https://shop.test", uuid=randomUUID(), token="ab".repeat(32);
-  const secret="bridge-fixture-only-01234567890123456789", cash="https://cashier.test";
-  const records=new Map();
-  const attempts=new Map(), attemptIds=[];
-  let afterAttempt, nextAlipayQr;
-  let breakSignature=false;
-  const root=resolve("dist/server");
-  const config=JSON.parse(await readFile(resolve(root,"wrangler.json"),"utf8"));
-  const files=(await readdir(root,{recursive:true})).filter(f=>/\.m?js$/.test(f));
-  const mf=new Miniflare(convertV4MiniflareOptions({modulesRoot:root,modules:[config.main,...files.filter(f=>f!==config.main)].map(f=>({type:"ESModule",path:resolve(root,f)})),
-    compatibilityDate:config.compatibility_date,compatibilityFlags:config.compatibility_flags,d1Databases:{DB:"shop"},
-    bindings:{MICET_SELF_HOSTED:"1",MICET_SITE_ORIGIN:origin,MICET_BRIDGE_SECRET:secret,MICET_PRICE_VAPE_FEN:"500",MICET_PRICE_HEART_FEN:"600",
-      MICET_PRICES_FEN:JSON.stringify({"Micet+":3800,Sakura:1200,Snowflake:800,Vape:999}),
-      MICET_RECONCILE_TOKEN:"local-scheduler",XD_CHANNELS:"WECHAT_H5,ALIPAY_H5",XD_BASE_URL:"https://gateway.test",
-      XD_APP_ID:"fixture",XD_KEY_ID:"merchant",XD_PRIVATE_KEY:merchant.privateKey,XD_PLATFORM_KEYS:JSON.stringify({provider:provider.publicKey})},
-    outboundService:async req=>{
-      const h=req.headers, path=new URL(req.url).pathname, body=await req.text(), rid=h.get("X-XD-Request-Id");
-      const signed=["XD-Signature-v1",req.method,path,"",h.get("X-XD-Timestamp"),h.get("X-XD-Nonce"),"fixture","merchant",rid,h.get("Content-Type")??"",hash(body)].join("\n");
-      assert(verify("sha256",Buffer.from(signed),merchant.publicKey,Buffer.from(h.get("X-XD-Sign"),"base64")));
-      let order, status=200;
-      if(req.method==="POST" && path.endsWith("/attempts")){
-        const stored=records.get(path.split("/").at(-2));
-        assert.deepEqual(JSON.parse(body),{});
-        attemptIds.push(rid);
-        if(!attempts.has(rid)){
-          assert.equal(stored.nextAction,"CREATE_ATTEMPT");
-          Object.assign(stored,{payUrl:cash+"/attempt/"+rid,qrCode:stored.channel==="ALIPAY_H5" ? nextAlipayQr??null : null,nextAction:null});
-          attempts.set(rid,{...stored});
+function verifyKpayOutgoingRequest(req, bodyText, { expectedKey, expectedSecret, seenNonces, expectedPathPrefix = "" }) {
+  const h = req.headers;
+  assert.equal(h.get("x-api-key"), expectedKey);
+  assert.equal(h.get("x-kpay-signature-method"), "HMAC-SHA256");
+  const ts = h.get("x-kpay-timestamp");
+  const nonce = h.get("x-kpay-nonce");
+  const bodySha = h.get("x-kpay-body-sha256");
+  const sig = h.get("x-kpay-signature");
+  assert.match(ts ?? "", /^\d{10,12}$/);
+  assert.ok(Math.abs(Date.now() / 1000 - Number(ts)) <= 300);
+  assert.ok(nonce && Buffer.byteLength(nonce) >= 8 && Buffer.byteLength(nonce) <= 128);
+  assert.ok(!seenNonces.has(nonce), "Nonce must not be reused across requests");
+  seenNonces.add(nonce);
+  const actualBodySha = hash(bodyText);
+  assert.equal(bodySha, actualBodySha);
+  const url = new URL(req.url);
+  assert.ok(url.pathname.startsWith(expectedPathPrefix), `Unexpected path ${url.pathname}`);
+  const canonical = [req.method, url.pathname + url.search, ts, nonce, actualBodySha].join("\n");
+  assert.equal(sig, hmacHex(expectedSecret, canonical));
+  return url;
+}
+
+function buildKpayWebhookRequest(origin, payload, {
+  secret,
+  event = payload.eventType ?? "payment.order.paid",
+  apiVersion = "v3",
+  timestamp = nowSec(),
+  nonce = randomUUID().replaceAll("-", ""),
+  signatureMethod = "HMAC-SHA256",
+  bodyShaOverride,
+  signatureOverride,
+  sandboxHeader = false,
+  rawBodyOverride,
+}) {
+  const raw = rawBodyOverride ?? JSON.stringify(payload);
+  const bodySha = bodyShaOverride ?? hash(raw);
+  const stringToSign = [timestamp, nonce, event, bodySha].join("\n");
+  const sig = signatureOverride ?? hmacHex(secret, stringToSign);
+  return {
+    url: origin + "/api/payments/kpay",
+    init: {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-KPay-API-Version": apiVersion,
+        "X-KPay-Event": event,
+        "X-KPay-Timestamp": timestamp,
+        "X-KPay-Nonce": nonce,
+        "X-KPay-Signature-Method": signatureMethod,
+        "X-KPay-Body-SHA256": bodySha,
+        "X-KPay-Signature": sig,
+        ...(sandboxHeader ? { "X-KPay-Sandbox": "true" } : {}),
+      },
+      body: raw,
+    },
+  };
+}
+
+test("KPay V3 hosted checkout, signing, retry, webhook security, close, reconciliation, delivery and isolation", async t => {
+  const origin = "https://shop.test";
+  const uuid = randomUUID();
+  const token = "ab".repeat(32);
+  const bridgeSecret = "bridge-fixture-only-01234567890123456789";
+  const kpayApiKey = "pk_live_micet_fixture";
+  const kpayApiSecret = "kpay-live-secret-0123456789abcdef";
+  const kpayLegacySecret = "kpay-old-secret-fedcba9876543210";
+  const seenNonces = new Set();
+  const byMerchantNo = new Map();
+  const byOrderNo = new Map();
+  const createBodies = new Map();
+  let nextSeq = 1;
+  let createMode = "normal"; // "normal" | "retry_once" | "bad_checkout_url" | "http_400" | "network_503"
+  let closeBehavior = "normal"; // "normal" | "code7_then_ok" | "code7_already_paid"
+
+  const root = resolve("dist/server");
+  const config = JSON.parse(await readFile(resolve(root, "wrangler.json"), "utf8"));
+  const files = (await readdir(root, { recursive: true })).filter(f => /\.m?js$/.test(f));
+  const mf = new Miniflare(mfOptions({
+    modulesRoot: root,
+    modules: [config.main, ...files.filter(f => f !== config.main)].map(f => ({ type: "ESModule", path: resolve(root, f) })),
+    compatibilityDate: config.compatibility_date,
+    compatibilityFlags: config.compatibility_flags,
+    d1Databases: { DB: "shop-kpay" },
+    bindings: {
+      MICET_SELF_HOSTED: "1",
+      MICET_SITE_ORIGIN: origin,
+      MICET_BRIDGE_SECRET: bridgeSecret,
+      MICET_PRICE_VAPE_FEN: "500",
+      MICET_PRICE_HEART_FEN: "600",
+      MICET_PRICES_FEN: JSON.stringify({ "Micet+": 3800, Sakura: 1200, Snowflake: 800, Vape: 999 }),
+      MICET_RECONCILE_TOKEN: "local-scheduler",
+      KPAY_BASE_URL: "https://api.kpay.test",
+      KPAY_API_KEY: kpayApiKey,
+      KPAY_API_SECRET: kpayApiSecret,
+      KPAY_LEGACY_API_SECRETS: kpayLegacySecret,
+      KPAY_MERCHANT_CODE: "M21759897497",
+    },
+    outboundService: async req => {
+      const bodyText = await req.text();
+      const url = verifyKpayOutgoingRequest(req, bodyText, {
+        expectedKey: kpayApiKey,
+        expectedSecret: kpayApiSecret,
+        seenNonces,
+        expectedPathPrefix: "/pay/api/v3/",
+      });
+
+      if (req.method === "POST" && url.pathname === "/pay/api/v3/order/create") {
+        const input = JSON.parse(bodyText);
+        assert.equal(input.paymentMode, "checkout");
+        assert.equal(input.notifyUrl, origin + "/api/payments/kpay");
+        assert.equal(input.returnUrl, origin + "/api/payments/return");
+        assert.equal(input.selectedMerchantCode, "M21759897497");
+        assert.equal(input.selectedMerchantId, undefined);
+
+        if (createMode === "http_400") {
+          createMode = "normal";
+          return Response.json({ code: 400, msg: "参数校验失败", data: {} }, { status: 400 });
         }
-        order=attempts.get(rid);
-        if(afterAttempt) await afterAttempt();
-      }else if(req.method==="POST"){
-        const input=JSON.parse(body);
-        assert.equal(input.payerClientIp,"8.8.8.8");
-        assert.equal(input.returnUrl,origin+"/api/payments/return");
-        order=records.get(input.outTradeNo)??{...input,status:"CREATED",expireAt:new Date(Date.now()+900000).toISOString(),
-          payUrl:cash+"/order/"+input.outTradeNo,qrCode:input.channel==="ALIPAY_H5"?"https://qr.alipay.com/test":null};
-        records.set(input.outTradeNo,order);
-      }else {
-        const stored=records.get(path.split("/").pop());
-        if(!stored) status=404;
-        order=stored ? {...stored,payUrl:null,qrCode:null} : {code:"OPEN_API_NOT_FOUND"};
+        if (createMode === "network_503") {
+          createMode = "normal";
+          return Response.json({ code: 503, msg: "上游繁忙", data: {} }, { status: 503 });
+        }
+
+        // Enforce KPay idempotent retry contract: same merchantOrderNo must keep identical parameters.
+        if (createBodies.has(input.merchantOrderNo)) {
+          assert.equal(bodyText, createBodies.get(input.merchantOrderNo), "Retried create request must send identical body");
+        } else {
+          createBodies.set(input.merchantOrderNo, bodyText);
+        }
+
+        let record = byMerchantNo.get(input.merchantOrderNo);
+        if (!record) {
+          const orderNo = `P20261221${String(nextSeq++).padStart(4, "0")}`;
+          const sessionId = `cs_live_${orderNo}`;
+          record = {
+            apiVersion: "v3",
+            orderNo,
+            merchantOrderNo: input.merchantOrderNo,
+            amount: input.amount,
+            currency: "CNY",
+            status: "requires_action",
+            paymentMode: "checkout",
+            scene: "checkout",
+            checkoutSessionId: sessionId,
+            checkoutUrl: `/checkout/${sessionId}`,
+            checkoutReady: true,
+            expiresAt: new Date(Date.now() + 900_000).toISOString(),
+            provider: null,
+            productName: input.productName,
+            nextAction: {
+              type: "open_checkout",
+              checkoutSessionId: sessionId,
+              checkoutUrl: `/checkout/${sessionId}`,
+            },
+          };
+          byMerchantNo.set(input.merchantOrderNo, record);
+          byOrderNo.set(orderNo, record);
+        }
+
+        if (createMode === "retry_once") {
+          createMode = "normal";
+          record.checkoutReady = false;
+          record.nextAction = { type: "retry", retryAfterSeconds: 2, message: "收银台初始化中" };
+          return Response.json({ code: 0, msg: "成功", data: record });
+        }
+        if (createMode === "bad_checkout_url") {
+          createMode = "normal";
+          return Response.json({
+            code: 0,
+            msg: "成功",
+            data: { ...record, nextAction: { type: "open_checkout", checkoutUrl: "//evil.test/phish" } },
+          });
+        }
+        if (record.nextAction?.type === "retry") {
+          record.checkoutReady = true;
+          record.nextAction = {
+            type: "open_checkout",
+            checkoutSessionId: record.checkoutSessionId,
+            checkoutUrl: record.checkoutUrl,
+          };
+        }
+        return Response.json({ code: 0, msg: "成功", data: record });
       }
-      const data=JSON.stringify(order), ts=now(), nonce=randomUUID();
-      return new Response(data,{status,headers:{"Content-Type":"application/json",
-        "X-XD-Response-Key-Id":"provider","X-XD-Response-Timestamp":ts,"X-XD-Response-Nonce":nonce,
-        "X-XD-Response-Sign":signLines(["XD-Response-v1",String(status),"application/json",rid,ts,nonce,"provider",hash(data)],breakSignature?merchant.privateKey:provider.privateKey)}});
-    }}));
-  t.after(()=>mf.dispose());
-  const db=await mf.getD1Database("DB");
-  const legacyUuid=randomUUID();
-  for(const file of (await readdir("drizzle")).filter(f=>f.endsWith(".sql")).sort()){
-    if(file.startsWith("0003_")) await db.prepare("INSERT INTO shop_orders(id,uuid,player,sku,amount,channel,status,created_at,next_check) VALUES('legacy',?,'Legacy','Vape',500,'WECHAT_H5','delivered',0,0)").bind(legacyUuid).run();
-    for(const sql of (await readFile("drizzle/"+file,"utf8")).split("--> statement-breakpoint").map(v=>v.trim()).filter(Boolean))await db.prepare(sql).run();
+
+      if (req.method === "GET" && url.pathname === "/pay/api/v3/order/query") {
+        assert.equal(bodyText, "");
+        const orderNo = url.searchParams.get("orderNo");
+        const record = byOrderNo.get(orderNo);
+        if (!record) return Response.json({ code: 404, msg: "订单不存在", data: {} }, { status: 404 });
+        return Response.json({ code: 0, msg: "成功", data: record });
+      }
+
+      if (req.method === "POST" && url.pathname === "/pay/api/v3/order/close") {
+        const input = JSON.parse(bodyText);
+        const record = byOrderNo.get(input.orderNo);
+        if (!record) return Response.json({ code: 404, msg: "订单不存在", data: {} }, { status: 404 });
+        if (closeBehavior === "code7_then_ok") {
+          closeBehavior = "normal";
+          return Response.json({ code: 7, msg: "上游状态确认中，请查单后重试", data: {} }, { status: 200 });
+        }
+        if (closeBehavior === "code7_already_paid") {
+          closeBehavior = "normal";
+          record.status = "succeeded";
+          record.provider = "wechat";
+          record.nextAction = { type: "none" };
+          return Response.json({ code: 7, msg: "订单已支付，无法关单", data: {} }, { status: 409 });
+        }
+        const alreadyClosed = record.status === "canceled";
+        record.status = "canceled";
+        record.nextAction = { type: "none" };
+        // Match v3-close-order.md response example (minimal fields)
+        return Response.json({
+          code: 0,
+          msg: "成功",
+          data: {
+            apiVersion: "v3",
+            orderNo: record.orderNo,
+            status: "canceled",
+            rawStatus: "cancelled",
+            provider: record.provider ?? "alipay",
+            providerStatus: "CLOSED",
+            nextAction: { type: "none" },
+            idempotentReplay: alreadyClosed,
+          },
+        });
+      }
+
+      return Response.json({ code: 404, msg: "未知接口", data: {} }, { status: 404 });
+    },
+  }));
+  t.after(() => mf.dispose());
+
+  const db = await mf.getD1Database("DB");
+  const legacyUuid = randomUUID();
+  for (const file of (await readdir("drizzle")).filter(f => f.endsWith(".sql")).sort()) {
+    if (file.startsWith("0003_")) {
+      await db.prepare("INSERT INTO shop_orders(id,uuid,player,sku,amount,channel,status,created_at,next_check) VALUES('legacy',?,'Legacy','Vape',500,'WECHAT_H5','delivered',0,0)").bind(legacyUuid).run();
+    }
+    for (const sql of (await readFile("drizzle/" + file, "utf8")).split("--> statement-breakpoint").map(v => v.trim()).filter(Boolean)) {
+      await db.prepare(sql).run();
+    }
   }
-  assert.equal((await db.prepare("SELECT buyer FROM shop_orders WHERE id='legacy'").first()).buyer,"account:"+legacyUuid);
-  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(token),uuid,"Buyer",Date.now()+3600000).run();
-  const http=(path,body,headers={})=>mf.dispatchFetch(origin+"/api/"+path,{method:body===undefined?"GET":"POST",
-    headers:{Origin:origin,"Content-Type":"application/json",...headers},body:body===undefined?undefined:JSON.stringify(body)});
-  const sessions=new WeakMap();
-  async function json(path,body,headers,status=200){
-    const saved=headers && sessions.get(headers);
-    const r=await http(path,body,saved?{...headers,Cookie:[headers.Cookie,saved].filter(Boolean).join("; ")}:headers);
-    const cookie=r.headers.get("Set-Cookie");
-    if(headers && cookie?.startsWith("__Host-micet-lookup=")) sessions.set(headers,cookie.split(";")[0]);
-    const j=await r.json();assert.equal(r.status,status,JSON.stringify(j));return j;
+  assert.equal((await db.prepare("SELECT buyer FROM shop_orders WHERE id='legacy'").first()).buyer, "account:" + legacyUuid);
+  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(token), uuid, "Buyer", Date.now() + 3_600_000).run();
+
+  const http = (path, body, headers = {}) => mf.dispatchFetch(origin + "/api/" + path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: { Origin: origin, "Content-Type": "application/json", ...headers },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const sessions = new WeakMap();
+  async function jsonReq(path, body, headers, status = 200) {
+    const saved = headers && sessions.get(headers);
+    const r = await http(path, body, saved ? { ...headers, Cookie: [headers.Cookie, saved].filter(Boolean).join("; ") } : headers);
+    const cookie = r.headers.get("Set-Cookie");
+    if (headers && cookie?.startsWith("__Host-micet-lookup=")) sessions.set(headers, cookie.split(";")[0]);
+    const j = await r.json();
+    assert.equal(r.status, status, JSON.stringify(j));
+    return j;
   }
-  const auth={Cookie:"__Host-micet-session="+token,"CF-Connecting-IP":"8.8.8.8"};
-  const bridge=(action,body)=>json("bridge/"+action,body,{"X-Micet-Bridge":secret});
-  const poll=async()=> (await bridge("poll",{shop:2})).job;
-  const receipt=(job,outcome,data=null)=>bridge("receipt",{id:job.id,lease:job.lease,outcome,data});
-  const buyerKeys={contact:"123456789",password:"example-check-buyer"};
-  const buy=(sku,status=200)=>json("micet/checkout",{...buyerKeys,sku,amount:sku==="Vape"?500:600,channel:sku==="Vape"?"WECHAT_H5":"ALIPAY_H5"},auth,status);
-  const orders=async()=>(await json("micet/orders",undefined,auth)).orders;
-  const resume=(id,headers=auth,status=200)=>json("micet/continue-payment",{id},headers,status);
-  async function reconcileNow(){
+
+  const auth = { Cookie: "__Host-micet-session=" + token, "CF-Connecting-IP": "8.8.8.8" };
+  const bridge = (action, body) => jsonReq("bridge/" + action, body, { "X-Micet-Bridge": bridgeSecret });
+  const poll = async () => (await bridge("poll", { shop: 2 })).job;
+  const receipt = (job, outcome, data = null) => bridge("receipt", { id: job.id, lease: job.lease, outcome, data });
+  const buyerKeys = { contact: "123456789", password: "example-check-buyer" };
+  const buy = (sku, status = 200, amount = sku === "Vape" ? 500 : 600) =>
+    jsonReq("micet/checkout", { ...buyerKeys, sku, amount, channel: "KPAY" }, auth, status);
+  const orders = async () => (await jsonReq("micet/orders", undefined, auth)).orders;
+  const resume = (id, headers = auth, status = 200) => jsonReq("micet/continue-payment", { id }, headers, status);
+  const cancel = (id, headers = auth, status = 200) => jsonReq("micet/cancel-order", { id }, headers, status);
+
+  async function reconcileNow() {
     await db.prepare("UPDATE shop_orders SET next_check=0").run();
-    await json("payments/reconcile",{}, {Authorization:"Bearer local-scheduler"});
+    await jsonReq("payments/reconcile", {}, { Authorization: "Bearer local-scheduler" });
   }
-  async function event(order,type,{id=randomUUID(),amount=order.amount,bad=false,gross=order.amount}={}){
-    const ts=now(),nonce=randomUUID(),state=type.split("_")[1];
-    const e={eventId:id,eventType:type,appId:"fixture",outTradeNo:order.id,status:state,grossAmountFen:gross,eventAmountFen:amount};
-    const data=JSON.stringify(e);
-    return http("payments/xiaodou",e,{"X-XD-Webhook-Event-Id":id,"X-XD-Webhook-Event-Type":type,
-      "X-XD-Webhook-Key-Id":"provider","X-XD-Webhook-Timestamp":ts,"X-XD-Webhook-Nonce":nonce,
-      "X-XD-Webhook-Signature":signLines(["XD-Webhook-v1",id,type,ts,nonce,"provider",hash(data)],bad?merchant.privateKey:provider.privateKey)});
+
+  async function sendKpayWebhook(order, overrides = {}) {
+    const remote = byMerchantNo.get(order.id);
+    const orderNo = overrides.orderNo ?? remote?.orderNo ?? "P_MISSING";
+    const amountYuan = overrides.amount ?? Number((order.amount / 100).toFixed(2));
+    const actualAmountYuan = overrides.actualAmount ?? amountYuan;
+    const payload = {
+      apiVersion: overrides.bodyApiVersion ?? "v3",
+      eventId: overrides.eventId ?? `payment.order.paid:${orderNo}`,
+      eventType: overrides.eventType ?? "payment.order.paid",
+      occurredAt: new Date().toISOString(),
+      orderNo,
+      merchantOrderNo: overrides.merchantOrderNo ?? order.id,
+      amount: amountYuan,
+      actualAmount: actualAmountYuan,
+      currency: overrides.currency ?? "CNY",
+      provider: overrides.provider ?? "alipay",
+      status: overrides.status ?? "paid",
+      payMethod: overrides.payMethod ?? "alipay",
+      payTime: new Date().toISOString(),
+      ...(overrides.sandboxBody ? { sandbox: true } : {}),
+    };
+    const built = buildKpayWebhookRequest(origin, payload, {
+      secret: overrides.secret ?? kpayApiSecret,
+      event: overrides.eventHeader ?? payload.eventType,
+      apiVersion: overrides.apiVersionHeader ?? "v3",
+      timestamp: overrides.timestamp,
+      nonce: overrides.nonce,
+      signatureMethod: overrides.signatureMethod,
+      bodyShaOverride: overrides.bodyShaOverride,
+      signatureOverride: overrides.signatureOverride,
+      sandboxHeader: overrides.sandboxHeader ?? false,
+      rawBodyOverride: overrides.rawBodyOverride,
+    });
+    return mf.dispatchFetch(built.url, built.init);
   }
-  assert.deepEqual((await json("micet/orders")).orders,[]);
-  const shopData=await json("micet/shop");
-  assert.equal(shopData.products.length,26);
-  assert.equal(shopData.products.find(p=>p.name==="Vape").amount,500);
-  assert.equal(shopData.products.find(p=>p.name==="Micet+").amount,3800);
-  assert.equal(shopData.products.find(p=>p.name==="Sakura").amount,1200);
-  assert.equal(shopData.products.find(p=>p.name==="Snowflake").amount,800);
-  assert.equal(shopData.products.find(p=>p.name==="Eclipse").amount,null);
-  const legacyToken="ef".repeat(32);
-  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(legacyToken),legacyUuid,"Legacy",Date.now()+60000).run();
-  assert.deepEqual((await json("micet/orders",undefined,{Cookie:"__Host-micet-session="+legacyToken})).orders.map(o=>o.id),["legacy"]);
-  assert.equal((await resume("legacy",{Cookie:"__Host-micet-session="+legacyToken})).order.status,"delivered");
-  await resume("legacy",{},404);
-  const back=await mf.dispatchFetch(origin+"/api/payments/return?status=SUCCEEDED",{redirect:"manual"});
-  assert.equal(back.status,303);
-  assert.equal(new URL(back.headers.get("Location"),origin).hash,"#orders");
+
+  // 1. Xiaodou webhook route is gone; shop exposes KPAY only
+  assert.equal((await http("payments/xiaodou", {})).status, 404);
+  assert.deepEqual((await jsonReq("micet/orders")).orders, []);
+  const shopData = await jsonReq("micet/shop");
+  assert.deepEqual(shopData.channels, ["KPAY"]);
+  assert.equal(shopData.products.length, 26);
+  assert.equal(shopData.products.find(p => p.name === "Vape").amount, 500);
+  assert.equal(shopData.products.find(p => p.name === "Micet+").amount, 3800);
+  assert.equal(shopData.products.find(p => p.name === "Sakura").amount, 1200);
+  assert.equal(shopData.products.find(p => p.name === "Snowflake").amount, 800);
+  assert.equal(shopData.products.find(p => p.name === "Eclipse").amount, null);
+
+  // Legacy delivered Xiaodou order still visible & safe on continue-payment
+  const legacyToken = "ef".repeat(32);
+  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(legacyToken), legacyUuid, "Legacy", Date.now() + 60_000).run();
+  assert.deepEqual((await jsonReq("micet/orders", undefined, { Cookie: "__Host-micet-session=" + legacyToken })).orders.map(o => o.id), ["legacy"]);
+  assert.equal((await resume("legacy", { Cookie: "__Host-micet-session=" + legacyToken })).order.status, "delivered");
+  await resume("legacy", {}, 404);
+
+  // Return redirect does not settle orders
+  const back = await mf.dispatchFetch(origin + "/api/payments/return?status=succeeded", { redirect: "manual" });
+  assert.equal(back.status, 303);
+  assert.equal(new URL(back.headers.get("Location"), origin).hash, "#orders");
+
+  // 2. Recipient verification + definitive 400 failure + protocol-relative URL rejection + network timeout retry
   await poll();
-  assert((await buy("Vape",202)).checking);
-  assert.equal((await bridge("poll",{})).job,null);
-  assert.equal((await bridge("poll",{shop:1})).job,null);
-  const confirmed={uuid,player:"Buyer",owned:false};
-  const check=await poll();assert.equal(check.kind,"shop-recipient");await receipt(check,"ok",confirmed);
-  breakSignature=true;await buy("Vape",401);breakSignature=false;
-  const [a,b]=await Promise.all([buy("Vape"),buy("Vape")]);assert.equal(a.order.id,b.order.id);assert.equal(records.size,1);
-  const vape=a.order;
-  assert.equal(vape.pay_url,cash+"/order/"+vape.id);
-  assert.equal(vape.qr_url,null);
-  await resume(vape.id,{},404);
-  await json("micet/continue-payment",{id:vape.id,amount:1},auth,400);
-  await json("micet/continue-payment",{id:vape.id},{...auth,Origin:"https://other.test"},403);
-  assert.equal((await resume(vape.id)).order.pay_url,vape.pay_url);
-  assert.equal(attempts.size,0);
-  assert.equal((await event(vape,"PAYMENT_SUCCEEDED",{bad:true})).status,401);
-  assert.equal((await event(vape,"PAYMENT_SUCCEEDED",{gross:1})).status,409);
-  assert.equal((await orders())[0].status,"pending");
-  await db.prepare("UPDATE shop_orders SET next_check=0").run();
-  await json("payments/reconcile",{}, {Authorization:"Bearer local-scheduler"});
-  assert.equal((await orders())[0].pay_url,vape.pay_url);
-  const storedVape=records.get(vape.id);
-  Object.assign(storedVape,{nextAction:"CREATE_ATTEMPT",closeState:"CLOSE_PENDING"});
+  assert((await buy("Vape", 202)).checking);
+  assert.equal((await bridge("poll", {})).job, null);
+  assert.equal((await bridge("poll", { shop: 1 })).job, null);
+  const confirmed = { uuid, player: "Buyer", owned: false };
+  const check = await poll();
+  assert.equal(check.kind, "shop-recipient");
+  await receipt(check, "ok", confirmed);
+
+  // HTTP 400 before remote creation marks order failed cleanly so buyer can retry fresh
+  createMode = "http_400";
+  await buy("Vape", 502);
+  const failedAttempt = await db.prepare("SELECT status FROM shop_orders WHERE uuid=? AND sku='Vape'").bind(uuid).first();
+  assert.equal(failedAttempt.status, "failed");
+
+  // Transient 503 keeps pending order; buyer can unlock via order-lookup and retry with exact same merchantOrderNo
+  createMode = "network_503";
+  await buy("Vape", 503);
+  await jsonReq("micet/order-lookup", buyerKeys, auth, 200);
+  const pendingAfter503 = (await orders()).find(o => o.status === "pending");
+  assert.ok(pendingAfter503);
+  assert.equal(pendingAfter503.pay_url, null);
+
+  // Protocol-relative checkoutUrl (//evil.test/phish) is rejected with 502
+  createMode = "bad_checkout_url";
+  await resume(pendingAfter503.id, auth, 502);
+
+  // nextAction=retry stores orderNo with pay_url=null, then continue-payment queries -> sees retry -> re-creates with same merchantOrderNo & body
+  createMode = "retry_once";
+  const retryingOrder = (await resume(pendingAfter503.id)).order;
+  assert.equal(retryingOrder.id, pendingAfter503.id);
+  assert.equal(retryingOrder.pay_url, null);
+
+  // Concurrent buy + resume resolves to the single KPay checkout URL resolved against https://pay.kaipay.cn
+  const [a, b] = await Promise.all([buy("Vape"), resume(pendingAfter503.id)]);
+  assert.equal(a.order.id, pendingAfter503.id);
+  assert.equal(b.order.id, pendingAfter503.id);
+  const vape = a.order;
+  const vapeRemote = byMerchantNo.get(vape.id);
+  assert.equal(vape.pay_url, `https://pay.kaipay.cn/checkout/${vapeRemote.checkoutSessionId}`);
+  assert.equal(vape.qr_url, null);
+  assert.equal(byMerchantNo.size, 1);
+
+  // Authorization & Origin guards on continue-payment
+  await resume(vape.id, {}, 404);
+  await jsonReq("micet/continue-payment", { id: vape.id, amount: 1 }, auth, 400);
+  await jsonReq("micet/continue-payment", { id: vape.id }, { ...auth, Origin: "https://other.test" }, 403);
+
+  // 3. KPay V3 webhook security checks
+  assert.equal((await sendKpayWebhook(vape, { apiVersionHeader: "v2" })).status, 400);
+  assert.equal((await sendKpayWebhook(vape, { signatureMethod: "MD5" })).status, 401);
+  assert.equal((await sendKpayWebhook(vape, { timestamp: String(Math.floor(Date.now() / 1000) - 600) })).status, 401);
+  assert.equal((await sendKpayWebhook(vape, { bodyShaOverride: "0".repeat(64) })).status, 401);
+  assert.equal((await sendKpayWebhook(vape, { signatureOverride: "a".repeat(64) })).status, 401);
+  assert.equal((await sendKpayWebhook(vape, { secret: "wrong-secret" })).status, 401);
+  assert.equal((await sendKpayWebhook(vape, { sandboxHeader: true })).status, 403);
+  assert.equal((await sendKpayWebhook(vape, { sandboxBody: true })).status, 403);
+  assert.equal((await sendKpayWebhook(vape, { amount: 0.01 })).status, 409);
+  assert.equal((await sendKpayWebhook(vape, { actualAmount: 4.99 })).status, 409);
+  assert.equal((await sendKpayWebhook(vape, { orderNo: "P_DIFFERENT" })).status, 409);
+  assert.equal((await sendKpayWebhook(vape, { status: "pending" })).status, 409);
+  assert.equal((await sendKpayWebhook(vape, { currency: "USD" })).status, 409);
+  assert.equal((await orders()).find(o => o.id === vape.id).status, "pending");
+
+  // Reconcile while still requires_action preserves pay_url
   await reconcileNow();
-  assert.equal((await orders())[0].pay_url,null);
-  assert.equal((await resume(vape.id)).order.pay_url,null);
-  assert.equal(attempts.size,0);
-  delete storedVape.closeState;
-  storedVape.status="UNKNOWN";
-  assert.equal((await resume(vape.id)).order.pay_url,null);
-  assert.equal(attempts.size,0);
-  storedVape.status="CREATED";
-  storedVape.latestAttempt={status:"UNKNOWN"};
-  assert.equal((await resume(vape.id)).order.pay_url,null);
-  assert.equal(attempts.size,0);
-  delete storedVape.latestAttempt;
-  const secondDevice={"CF-Connecting-IP":"1.1.1.1"};
-  await json("micet/order-lookup",buyerKeys,secondDevice);
-  const reached=Promise.withResolvers(), release=Promise.withResolvers();
-  afterAttempt=async()=>{reached.resolve();await release.promise;};
-  const renewing=resume(vape.id,secondDevice);
-  try {
-    await reached.promise;
-    assert.equal((await resume(vape.id)).order.pay_url,null);
-    assert.equal((await buy("Vape")).order.id,vape.id);
-    assert.equal(attemptIds.length,1);
-  } finally {release.resolve();}
-  const refreshed=(await renewing).order;
-  afterAttempt=undefined;
-  assert.equal(refreshed.id,vape.id);
-  assert.equal(refreshed.pay_url,storedVape.payUrl);
-  assert.notEqual(refreshed.pay_url,vape.pay_url);
-  storedVape.nextAction="CREATE_ATTEMPT";
-  afterAttempt=()=>new Promise(resolve=>setTimeout(resolve,8500));
-  await resume(vape.id,auth,503);
-  afterAttempt=undefined;
-  const recovered=(await buy("Vape")).order;
-  assert.equal(recovered.pay_url,storedVape.payUrl);
-  assert.equal(attemptIds.at(-1),attemptIds.at(-2));
-  assert.equal(attempts.size,2);
-  // A lost receipt can be retried after that attempt has itself expired.
-  const previousId=attemptIds.at(-1);
-  await db.prepare("UPDATE shop_orders SET attempt_request=?,pay_url=NULL WHERE id=?").bind(previousId,vape.id).run();
-  storedVape.nextAction="CREATE_ATTEMPT";
-  assert.equal((await resume(vape.id)).order.pay_url,null);
-  assert.equal(attemptIds.at(-1),previousId);
-  assert.notEqual((await resume(vape.id)).order.pay_url,recovered.pay_url);
-  assert.notEqual(attemptIds.at(-1),previousId);
-  records.get(vape.id).status="SUCCEEDED";
-  await db.prepare("UPDATE shop_orders SET next_check=0").run();
-  await json("payments/reconcile",{}, {Authorization:"Bearer local-scheduler"});
-  const eid=randomUUID();
-  assert.equal(await (await event(vape,"PAYMENT_SUCCEEDED",{id:eid})).text(),"success");
-  assert.equal(await (await event(vape,"PAYMENT_SUCCEEDED",{id:eid})).text(),"success");
-  const job=await poll();assert.equal(job.kind,"shop-deliver");await receipt(job,"retry");
-  assert.equal((await orders())[0].status,"paid");
+  assert.equal((await orders()).find(o => o.id === vape.id).pay_url, vape.pay_url);
+
+  // Valid payment.order.paid webhook (including concurrent duplicate replay) -> 204 No Content
+  const vapeEventId = `payment.order.paid:${vapeRemote.orderNo}`;
+  const [wh1, wh2] = await Promise.all([
+    sendKpayWebhook(vape, { eventId: vapeEventId, provider: "alipay" }),
+    sendKpayWebhook(vape, { eventId: vapeEventId, provider: "alipay" }),
+  ]);
+  assert.equal(wh1.status, 204);
+  assert.equal(wh2.status, 204);
+  const paidVape = (await orders()).find(o => o.id === vape.id);
+  assert.equal(paidVape.status, "paid");
+  assert.equal(paidVape.pay_url, null);
+  assert.equal(paidVape.detail, `KPay ${vapeRemote.orderNo} (alipay)`);
+
+  // Delivery lease retry & stale lease rejection
+  const job = await poll();
+  assert.equal(job.kind, "shop-deliver");
+  assert.equal(job.id, vape.id);
+  await receipt(job, "retry");
+  assert.equal((await orders()).find(o => o.id === vape.id).status, "paid");
   await db.prepare("UPDATE bridge_jobs SET lease_until=0 WHERE id=?").bind(job.id).run();
-  const next=await poll();assert.notEqual(next.lease,job.lease);await receipt(job,"ok");
-  assert.equal((await orders())[0].status,"paid");await receipt(next,"ok");
-  await event(vape,"PAYMENT_CLOSED",{amount:0});assert.equal((await orders())[0].status,"delivered");
-  assert.equal((await event(vape,"REFUND_SUCCEEDED")).status,200);assert.equal((await orders())[0].status,"refund_review");
-  await buy("Heart",202);const heartCheck=await poll();await receipt(heartCheck,"ok",{...confirmed,owned:true});await buy("Heart",409);
+  const nextJob = await poll();
+  assert.notEqual(nextJob.lease, job.lease);
+  await receipt(job, "ok"); // stale lease ignored
+  assert.equal((await orders()).find(o => o.id === vape.id).status, "paid");
+  await receipt(nextJob, "ok");
+  assert.equal((await orders()).find(o => o.id === vape.id).status, "delivered");
+
+  // Replaying webhook after delivery is idempotent and does not re-queue delivery
+  assert.equal((await sendKpayWebhook(vape, { eventId: vapeEventId })).status, 204);
+  assert.equal(await poll(), null);
+
+  // 4. Already owned check & KPay V3 close-order flows (including code=7 query+retry & already-paid protection)
+  await buy("Heart", 202);
+  const heartCheck = await poll();
+  await receipt(heartCheck, "ok", { ...confirmed, owned: true });
+  await buy("Heart", 409);
   await db.prepare("DELETE FROM bridge_jobs WHERE id=?").bind(heartCheck.id).run();
-  await buy("Heart",202);await receipt(await poll(),"ok",confirmed);const {order:heart}=await buy("Heart");
-  assert.equal(heart.qr_url,"https://qr.alipay.com/test");
-  records.get(heart.id).nextAction="CREATE_ATTEMPT";
-  const previousAttempts=attemptIds.length;
+  await buy("Heart", 202);
+  await receipt(await poll(), "ok", confirmed);
+
+  // Create Heart order -> cancel with code=7 transient error -> query sees requires_action -> retries close -> canceled!
+  const heart1 = (await buy("Heart")).order;
+  closeBehavior = "code7_then_ok";
+  const closedHeart1 = (await cancel(heart1.id)).order;
+  assert.equal(closedHeart1.status, "closed");
+  assert.equal(byMerchantNo.get(heart1.id).status, "canceled");
+
+  // Re-checkout Heart -> cancel when code=7 because payment just succeeded -> promoted to paid, never discarded!
+  const heart2 = (await buy("Heart")).order;
+  assert.notEqual(heart2.id, heart1.id);
+  closeBehavior = "code7_already_paid";
+  const protectedHeart2 = (await cancel(heart2.id)).order;
+  assert.equal(protectedHeart2.status, "paid");
+  assert.equal((await poll()).id, heart2.id);
+
+  // Late webhook on closed heart1 after heart2 already paid -> marked duplicate, no second delivery job
+  const dupRes = await sendKpayWebhook(heart1, { secret: kpayLegacySecret, provider: "wechat" });
+  assert.equal(dupRes.status, 204);
+  assert.equal((await orders()).find(o => o.id === heart1.id).status, "duplicate");
+  assert.equal(await poll(), null);
+
+  // 5. Reconcile catches missed payment + refunded status on KPay query
+  assert((await buy("Micet+", 202, 3800)).checking);
+  const rankCheck = await poll();
+  assert.equal(rankCheck.payload.sku, "Micet+");
+  await receipt(rankCheck, "ok", confirmed);
+  const rankOrder = (await buy("Micet+", 200, 3800)).order;
+  assert.equal(byMerchantNo.get(rankOrder.id).productName, "MiCet 永久 Rank Micet+");
+  assert.equal(byMerchantNo.get(rankOrder.id).amount, 38);
+
+  byMerchantNo.get(rankOrder.id).status = "succeeded";
+  byMerchantNo.get(rankOrder.id).provider = "wechat";
+  byMerchantNo.get(rankOrder.id).nextAction = { type: "none" };
   await reconcileNow();
-  const invalidated=(await orders()).find(o=>o.id===heart.id);
-  assert.equal(invalidated.pay_url,null);
-  assert.equal(invalidated.qr_url,null);
-  assert.equal(attemptIds.length,previousAttempts);
-  const renewedHeart=(await buy("Heart")).order;
-  assert.equal(renewedHeart.id,heart.id);
-  assert.equal(renewedHeart.qr_url,null);
-  assert.notEqual(renewedHeart.pay_url,heart.pay_url);
-  nextAlipayQr="https://qr.alipay.com/new";
-  records.get(heart.id).nextAction="CREATE_ATTEMPT";
-  const newCode=(await resume(heart.id)).order;
-  assert.equal(newCode.qr_url,nextAlipayQr);
-  assert.notEqual(newCode.pay_url,renewedHeart.pay_url);
-  nextAlipayQr=undefined;
-  await event(heart,"PAYMENT_CLOSED",{amount:0});await event(heart,"PAYMENT_SUCCEEDED");await event(heart,"REFUND_SUCCEEDED");
-  assert.equal(await poll(),null);await event(heart,"PAYMENT_SUCCEEDED");
-  assert.equal((await orders()).find(o=>o.id===heart.id).status,"refunded");
-  const first=(await buy("Heart")).order;
-  await event(first,"PAYMENT_CLOSED",{amount:0});
-  const second=(await buy("Heart")).order;
-  assert.notEqual(first.id,second.id);
-  await event(first,"PAYMENT_SUCCEEDED");
-  assert.equal((await orders()).find(o=>o.id===first.id).status,"paid");
-  assert.equal((await orders()).find(o=>o.id===second.id).status,"closed");
-  const repeated=randomUUID();
-  const results=await Promise.all([event(second,"PAYMENT_SUCCEEDED",{id:repeated}),event(second,"PAYMENT_SUCCEEDED",{id:repeated})]);
-  assert.deepEqual(results.map(r=>r.status),[200,200]);
-  assert.equal((await orders()).find(o=>o.id===second.id).status,"duplicate");
-  assert.equal((await poll()).id,first.id);
-  assert.equal(await poll(),null);
-  const other="cd".repeat(32);
-  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(other),randomUUID(),"Other",Date.now()+3600000).run();
-  const otherAuth={...auth,Cookie:"__Host-micet-session="+other};
-  assert.deepEqual((await json("micet/orders",undefined,otherAuth)).orders,[]);
-  const lookup={sku:"Heart",player:"fRiEnd"};
-  const firstVisit=await http("micet/recipient",lookup);
-  const cookie=firstVisit.headers.get("Set-Cookie");
-  assert.match(cookie,/HttpOnly/);
-  const guest={...auth,Cookie:cookie.split(";")[0]}, friend=randomUUID();
-  await json("micet/recipient",{...lookup,player:"bad name!"},guest,400);
-  await json("micet/recipient",lookup,guest,202);
-  const lookupJob=await poll();
-  await receipt(lookupJob,"ok",{found:false});
-  await json("micet/recipient",lookup,guest,404);
+  const paidRank = (await orders()).find(o => o.id === rankOrder.id);
+  assert.equal(paidRank.status, "paid");
+  assert.equal(paidRank.detail, `KPay ${byMerchantNo.get(rankOrder.id).orderNo} (wechat)`);
+  const rankDeliver = await poll();
+  assert.equal(rankDeliver.kind, "shop-deliver");
+  assert.equal(rankDeliver.payload.sku, "Micet+");
+  await receipt(rankDeliver, "ok");
+  assert.equal((await orders()).find(o => o.id === rankOrder.id).status, "delivered");
+
+  // Reconcile expired order closes it cleanly
+  assert((await buy("Snowflake", 202, 800)).checking);
+  await receipt(await poll(), "ok", confirmed);
+  const snowOrder = (await buy("Snowflake", 200, 800)).order;
+  byMerchantNo.get(snowOrder.id).status = "expired";
+  byMerchantNo.get(snowOrder.id).nextAction = { type: "none" };
+  await reconcileNow();
+  assert.equal((await orders()).find(o => o.id === snowOrder.id).status, "closed");
+
+  // 6. Legacy pending Xiaodou order: continue-payment returns 410, cancel-order closes and unblocks KPay checkout
+  const staleId = "MClegacyxiaodou0001";
+  const lookupRow = await db.prepare("SELECT lookup_key FROM shop_orders WHERE id=?").bind(vape.id).first();
+  await db.prepare(
+    "INSERT INTO shop_orders(id,uuid,player,sku,amount,channel,status,pay_url,expires_at,created_at,next_check,buyer,lookup_key) VALUES(?,?,?,?,?,'WECHAT_H5','pending',?,?,?,?,?,?)",
+  ).bind(staleId, uuid, "Buyer", "Sakura", 1200, "https://cashier.old/pay", Date.now() + 600_000, Date.now(), Date.now() + 60_000, "account:" + uuid, lookupRow.lookup_key).run();
+
+  await resume(staleId, auth, 410);
+  const closedLegacy = (await cancel(staleId, auth, 200)).order;
+  assert.equal(closedLegacy.status, "closed");
+
+  // Re-checkout Sakura with KPay immediately succeeds
+  assert((await buy("Sakura", 202, 1200)).checking);
+  await receipt(await poll(), "ok", confirmed);
+  const sakuraOrder = (await buy("Sakura", 200, 1200)).order;
+  assert.equal(byMerchantNo.get(sakuraOrder.id).productName, "MiCet 永久称号 Sakura");
+  assert.equal((await sendKpayWebhook(sakuraOrder)).status, 204);
+  const sakuraDeliver = await poll();
+  assert.equal(sakuraDeliver.payload.sku, "Sakura");
+  await receipt(sakuraDeliver, "ok");
+  assert.equal((await orders()).find(o => o.id === sakuraOrder.id).status, "delivered");
+
+  // 7. Account isolation, guest gift orders, cross-device lookup, session expiry & rate limit
+  const other = "cd".repeat(32);
+  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(other), randomUUID(), "Other", Date.now() + 3_600_000).run();
+  const otherAuth = { ...auth, Cookie: "__Host-micet-session=" + other };
+  assert.deepEqual((await jsonReq("micet/orders", undefined, otherAuth)).orders, []);
+
+  const lookup = { sku: "Heart", player: "fRiEnd" };
+  const firstVisit = await http("micet/recipient", lookup);
+  const cookie = firstVisit.headers.get("Set-Cookie");
+  assert.match(cookie, /HttpOnly/);
+  const guest = { ...auth, Cookie: cookie.split(";")[0] };
+  const friend = randomUUID();
+  await jsonReq("micet/recipient", { ...lookup, player: "bad name!" }, guest, 400);
+  await jsonReq("micet/recipient", lookup, guest, 202);
+  const lookupJob = await poll();
+  await receipt(lookupJob, "ok", { found: false });
+  await jsonReq("micet/recipient", lookup, guest, 404);
   await db.prepare("DELETE FROM bridge_jobs WHERE id=?").bind(lookupJob.id).run();
-  await json("micet/recipient",lookup,guest,202);
-  await receipt(await poll(),"ok",{uuid:friend,player:"Friend",owned:false});
-  assert.deepEqual((await json("micet/recipient",lookup,guest)).recipient,{uuid:friend,player:"Friend"});
-  const guestKeys={contact:"  Gift@Example.COM ",password:"12345"};
-  const gift={...lookup,...guestKeys,amount:600,channel:"ALIPAY_H5",recipientUuid:friend};
-  await json("micet/checkout",{...gift,recipientUuid:uuid},guest,409);
-  for(const who of [guest,otherAuth]){
-    await json("micet/checkout",{...gift,password:""},who,400);
-    await json("micet/checkout",{...gift,password:"1234"},who,400);
-    await json("micet/checkout",{...gift,contact:""},who,400);
+  await jsonReq("micet/recipient", lookup, guest, 202);
+  await receipt(await poll(), "ok", { uuid: friend, player: "Friend", owned: false });
+  assert.deepEqual((await jsonReq("micet/recipient", lookup, guest)).recipient, { uuid: friend, player: "Friend" });
+
+  const guestKeys = { contact: "  Gift@Example.COM ", password: "12345" };
+  const gift = { ...lookup, ...guestKeys, amount: 600, channel: "KPAY", recipientUuid: friend };
+  await jsonReq("micet/checkout", { ...gift, recipientUuid: uuid }, guest, 409);
+  for (const who of [guest, otherAuth]) {
+    await jsonReq("micet/checkout", { ...gift, password: "" }, who, 400);
+    await jsonReq("micet/checkout", { ...gift, password: "1234" }, who, 400);
+    await jsonReq("micet/checkout", { ...gift, contact: "" }, who, 400);
   }
-  const guestOrder=(await json("micet/checkout",gift,guest)).order;
-  await json("micet/checkout",gift,otherAuth,409);
-  assert.deepEqual((await json("micet/orders",undefined,guest)).orders.map(o=>o.id),[guestOrder.id]);
-  assert.deepEqual((await json("micet/orders",undefined,otherAuth)).orders,[]);
-  records.get(guestOrder.id).nextAction="CREATE_ATTEMPT";
-  afterAttempt=async()=>{assert.equal((await event(guestOrder,"PAYMENT_SUCCEEDED")).status,200);};
-  const paidDuringRenewal=(await resume(guestOrder.id,guest)).order;
-  afterAttempt=undefined;
-  assert.equal(paidDuringRenewal.status,"paid");
-  assert.equal(paidDuringRenewal.pay_url,null);
-  assert.equal(paidDuringRenewal.qr_url,null);
-  assert.equal((await db.prepare("SELECT count(*) AS n FROM bridge_jobs WHERE id=? AND kind='shop-deliver'").bind(guestOrder.id).first()).n,1);
-  const grant=await poll();assert.equal(grant.payload.uuid,friend);await receipt(grant,"ok");
-  assert.equal((await json("micet/orders",undefined,guest)).orders[0].status,"delivered");
-  const boundGift={...gift,password:"independent-password",sku:"Vape",channel:"WECHAT_H5",amount:500};
-  await json("micet/checkout",boundGift,otherAuth,202);
-  await receipt(await poll(),"ok",{uuid:friend,player:"Friend",owned:false});
-  const loggedOrder=(await json("micet/checkout",boundGift,otherAuth)).order;
-  assert.deepEqual((await json("micet/orders",undefined,otherAuth)).orders.map(o=>o.id),[loggedOrder.id]);
-  assert.deepEqual((await json("micet/orders",undefined,guest)).orders.map(o=>o.id),[guestOrder.id]);
-  assert.deepEqual((await json("micet/orders",undefined,{...guest})).orders,[]);
-  assert.deepEqual((await json("micet/orders",undefined,{...otherAuth})).orders,[]);
-  const phone={"CF-Connecting-IP":"1.1.1.1"};
-  await json("micet/order-lookup",{...guestKeys,password:"1234"},phone,400);
-  const wrong=await json("micet/order-lookup",{contact:"gift@example.com",password:"wrongpassword"},phone,401);
-  const missing=await json("micet/order-lookup",{contact:"another@example.com",password:"wrongpassword"},phone,401);
-  assert.equal(wrong.error,missing.error);
-  await json("micet/order-lookup",{...guestKeys,contact:"gift@example.com"},phone);
-  assert.deepEqual((await json("micet/orders",undefined,phone)).orders.map(o=>o.id),[guestOrder.id]);
-  const priorTicket=sessions.get(phone);
-  await json("micet/order-lookup",{close:true},phone);
-  assert.deepEqual((await json("micet/orders",undefined,{Cookie:priorTicket})).orders,[]);
-  assert.deepEqual((await json("micet/orders",undefined,phone)).orders,[]);
-  await json("micet/order-lookup",buyerKeys,phone);
-  assert((await json("micet/orders",undefined,phone)).orders.some(o=>o.id===vape.id));
+  const guestOrder = (await jsonReq("micet/checkout", gift, guest)).order;
+  await jsonReq("micet/checkout", gift, otherAuth, 409);
+  assert.deepEqual((await jsonReq("micet/orders", undefined, guest)).orders.map(o => o.id), [guestOrder.id]);
+  assert.deepEqual((await jsonReq("micet/orders", undefined, otherAuth)).orders, []);
+  assert.equal((await sendKpayWebhook(guestOrder)).status, 204);
+  const grant = await poll();
+  assert.equal(grant.payload.uuid, friend);
+  await receipt(grant, "ok");
+  assert.equal((await jsonReq("micet/orders", undefined, guest)).orders[0].status, "delivered");
+
+  const phone = { "CF-Connecting-IP": "1.1.1.1" };
+  await jsonReq("micet/order-lookup", { ...guestKeys, password: "1234" }, phone, 400);
+  const wrong = await jsonReq("micet/order-lookup", { contact: "gift@example.com", password: "wrongpassword" }, phone, 401);
+  const missing = await jsonReq("micet/order-lookup", { contact: "another@example.com", password: "wrongpassword" }, phone, 401);
+  assert.equal(wrong.error, missing.error);
+  await jsonReq("micet/order-lookup", { ...guestKeys, contact: "gift@example.com" }, phone);
+  assert.deepEqual((await jsonReq("micet/orders", undefined, phone)).orders.map(o => o.id), [guestOrder.id]);
+  const priorTicket = sessions.get(phone);
+  await jsonReq("micet/order-lookup", { close: true }, phone);
+  assert.deepEqual((await jsonReq("micet/orders", undefined, { Cookie: priorTicket })).orders, []);
+  assert.deepEqual((await jsonReq("micet/orders", undefined, phone)).orders, []);
+  await jsonReq("micet/order-lookup", buyerKeys, phone);
+  assert((await jsonReq("micet/orders", undefined, phone)).orders.some(o => o.id === vape.id));
   await db.prepare("UPDATE shop_lookup_sessions SET expires_at=0").run();
-  assert.deepEqual((await json("micet/orders",undefined,phone)).orders,[]);
+  assert.deepEqual((await jsonReq("micet/orders", undefined, phone)).orders, []);
   await db.prepare("UPDATE shop_lookup_limits SET attempts=60").run();
-  await json("micet/order-lookup",buyerKeys,phone,429);
+  await jsonReq("micet/order-lookup", buyerKeys, phone, 429);
   await db.prepare("DELETE FROM shop_lookup_limits").run();
+});
 
-  // Verify Micet+ Rank & new Tag (Sakura) end-to-end recipient check, checkout, subject, and delivery.
-  const rankCheckout=()=>json("micet/checkout",{...buyerKeys,sku:"Micet+",amount:3800,channel:"WECHAT_H5"},auth,200);
-  assert((await json("micet/checkout",{...buyerKeys,sku:"Micet+",amount:3800,channel:"WECHAT_H5"},auth,202)).checking);
-  const rankCheck=await poll();
-  assert.equal(rankCheck.kind,"shop-recipient");
-  assert.equal(rankCheck.payload.sku,"Micet+");
-  await receipt(rankCheck,"ok",confirmed);
-  const rankOrder=(await rankCheckout()).order;
-  assert.equal(records.get(rankOrder.id).subject,"MiCet 永久 Rank Micet+");
-  assert.equal((await event(rankOrder,"PAYMENT_SUCCEEDED")).status,200);
-  const rankDeliver=await poll();
-  assert.equal(rankDeliver.kind,"shop-deliver");
-  assert.equal(rankDeliver.payload.sku,"Micet+");
-  await receipt(rankDeliver,"ok");
-  assert.equal((await orders()).find(o=>o.id===rankOrder.id).status,"delivered");
+test("KPay V3 sandbox mode signs /sandbox paths and accepts sandbox webhooks", async t => {
+  const origin = "https://shop.test";
+  const bridgeSecret = "bridge-sandbox-fixture-01234567890123456789";
+  const sandboxKey = "sbx_test_micet_key";
+  const sandboxSecret = "sbx-secret-0123456789abcdef";
+  const seenNonces = new Set();
+  const ordersMap = new Map();
 
-  assert((await json("micet/checkout",{...buyerKeys,sku:"Sakura",amount:1200,channel:"ALIPAY_H5"},auth,202)).checking);
-  const tagCheck=await poll();
-  assert.equal(tagCheck.kind,"shop-recipient");
-  assert.equal(tagCheck.payload.sku,"Sakura");
-  await receipt(tagCheck,"ok",confirmed);
-  const sakuraOrder=(await json("micet/checkout",{...buyerKeys,sku:"Sakura",amount:1200,channel:"ALIPAY_H5"},auth,200)).order;
-  assert.equal(records.get(sakuraOrder.id).subject,"MiCet 永久称号 Sakura");
-  assert.equal((await event(sakuraOrder,"PAYMENT_SUCCEEDED")).status,200);
-  const tagDeliver=await poll();
-  assert.equal(tagDeliver.kind,"shop-deliver");
-  assert.equal(tagDeliver.payload.sku,"Sakura");
-  await receipt(tagDeliver,"ok");
-  assert.equal((await orders()).find(o=>o.id===sakuraOrder.id).status,"delivered");
+  const root = resolve("dist/server");
+  const config = JSON.parse(await readFile(resolve(root, "wrangler.json"), "utf8"));
+  const files = (await readdir(root, { recursive: true })).filter(f => /\.m?js$/.test(f));
+  const mf = new Miniflare(mfOptions({
+    modulesRoot: root,
+    modules: [config.main, ...files.filter(f => f !== config.main)].map(f => ({ type: "ESModule", path: resolve(root, f) })),
+    compatibilityDate: config.compatibility_date,
+    compatibilityFlags: config.compatibility_flags,
+    d1Databases: { DB: "shop-kpay-sandbox" },
+    bindings: {
+      MICET_SELF_HOSTED: "1",
+      MICET_SITE_ORIGIN: origin,
+      MICET_BRIDGE_SECRET: bridgeSecret,
+      MICET_PRICES_FEN: JSON.stringify({ Vape: 1 }),
+      KPAY_BASE_URL: "https://api.kpay.test/sandbox",
+      KPAY_API_KEY: sandboxKey,
+      KPAY_API_SECRET: sandboxSecret,
+      KPAY_CASHIER_ORIGIN: "https://sandbox-pay.kpay.test",
+    },
+    outboundService: async req => {
+      const bodyText = await req.text();
+      const url = verifyKpayOutgoingRequest(req, bodyText, {
+        expectedKey: sandboxKey,
+        expectedSecret: sandboxSecret,
+        seenNonces,
+        expectedPathPrefix: "/sandbox/pay/api/v3/",
+      });
+      if (req.method === "POST" && url.pathname === "/sandbox/pay/api/v3/order/create") {
+        const input = JSON.parse(bodyText);
+        assert.equal(input.amount, 0.01);
+        const orderNo = "PSBX0001";
+        const rec = {
+          apiVersion: "v3",
+          orderNo,
+          merchantOrderNo: input.merchantOrderNo,
+          amount: 0.01,
+          currency: "CNY",
+          status: "requires_action",
+          paymentMode: "checkout",
+          scene: "checkout",
+          checkoutReady: true,
+          nextAction: { type: "open_checkout", checkoutUrl: "/checkout/cs_sbx_1" },
+        };
+        ordersMap.set(orderNo, rec);
+        return Response.json({ code: 0, msg: "成功", data: rec });
+      }
+      if (req.method === "GET" && url.pathname === "/sandbox/pay/api/v3/order/query") {
+        const rec = ordersMap.get(url.searchParams.get("orderNo"));
+        return Response.json({ code: 0, msg: "成功", data: rec });
+      }
+      return Response.json({ code: 404, msg: "not found", data: {} }, { status: 404 });
+    },
+  }));
+  t.after(() => mf.dispose());
+
+  const db = await mf.getD1Database("DB");
+  for (const file of (await readdir("drizzle")).filter(f => f.endsWith(".sql")).sort()) {
+    for (const sql of (await readFile("drizzle/" + file, "utf8")).split("--> statement-breakpoint").map(v => v.trim()).filter(Boolean)) {
+      await db.prepare(sql).run();
+    }
+  }
+
+  const uuid = randomUUID();
+  const token = "22".repeat(32);
+  await db.prepare("INSERT INTO web_sessions VALUES(?,?,?,?)").bind(hash(token), uuid, "SandboxBuyer", Date.now() + 3_600_000).run();
+  const auth = { Cookie: "__Host-micet-session=" + token, "CF-Connecting-IP": "8.8.8.8" };
+  const sessions = new WeakMap();
+  const reqJson = async (path, body, headers = {}, status = 200) => {
+    const saved = sessions.get(headers);
+    const r = await mf.dispatchFetch(origin + "/api/" + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        Origin: origin,
+        "Content-Type": "application/json",
+        ...headers,
+        ...(saved ? { Cookie: [headers.Cookie, saved].filter(Boolean).join("; ") } : {}),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const cookie = r.headers.get("Set-Cookie");
+    if (cookie?.startsWith("__Host-micet-lookup=")) sessions.set(headers, cookie.split(";")[0]);
+    const j = await r.json();
+    assert.equal(r.status, status, JSON.stringify(j));
+    return j;
+  };
+  const bridge = (action, body) => reqJson("bridge/" + action, body, { "X-Micet-Bridge": bridgeSecret });
+  await bridge("poll", { shop: 2 });
+  const buyerKeys = { contact: "100001", password: "sandbox-password" };
+  await reqJson("micet/checkout", { ...buyerKeys, sku: "Vape", amount: 1, channel: "KPAY" }, auth, 202);
+  const checkJob = (await bridge("poll", { shop: 2 })).job;
+  await bridge("receipt", { id: checkJob.id, lease: checkJob.lease, outcome: "ok", data: { uuid, player: "SandboxBuyer", owned: false } });
+
+  const { order } = await reqJson("micet/checkout", { ...buyerKeys, sku: "Vape", amount: 1, channel: "KPAY" }, auth, 200);
+  // Missing expiresAt falls back to a valid future expiry, and relative checkoutUrl resolves against KPAY_CASHIER_ORIGIN
+  assert.equal(order.pay_url, "https://sandbox-pay.kpay.test/checkout/cs_sbx_1");
+
+  // Query via continue-payment verifies /sandbox/pay/api/v3/order/query?orderNo=PSBX0001 signature
+  const resumed = (await reqJson("micet/continue-payment", { id: order.id }, auth, 200)).order;
+  assert.equal(resumed.pay_url, order.pay_url);
+
+  // Sandbox webhook with X-KPay-Sandbox: true and body sandbox: true is accepted in sandbox mode
+  const built = buildKpayWebhookRequest(origin, {
+    apiVersion: "v3",
+    eventId: "payment.order.paid:PSBX0001",
+    eventType: "payment.order.paid",
+    orderNo: "PSBX0001",
+    merchantOrderNo: order.id,
+    amount: 0.01,
+    actualAmount: 0.01,
+    currency: "CNY",
+    provider: "alipay",
+    status: "paid",
+    sandbox: true,
+  }, { secret: sandboxSecret, sandboxHeader: true });
+  const wh = await mf.dispatchFetch(built.url, built.init);
+  assert.equal(wh.status, 204);
+
+  const deliver = (await bridge("poll", { shop: 2 })).job;
+  assert.equal(deliver.kind, "shop-deliver");
+  assert.equal(deliver.id, order.id);
 });
 
 test("Tebex webhook validation, signature checks, headless checkout, delivery and refunds", async t => {
@@ -345,7 +734,7 @@ test("Tebex webhook validation, signature checks, headless checkout, delivery an
   const root = resolve("dist/server");
   const config = JSON.parse(await readFile(resolve(root, "wrangler.json"), "utf8"));
   const files = (await readdir(root, { recursive: true })).filter(f => /\.m?js$/.test(f));
-  const mf = new Miniflare(convertV4MiniflareOptions({
+  const mf = new Miniflare(mfOptions({
     modulesRoot: root,
     modules: [config.main, ...files.filter(f => f !== config.main)].map(f => ({ type: "ESModule", path: resolve(root, f) })),
     compatibilityDate: config.compatibility_date,
@@ -545,20 +934,20 @@ test("Tebex webhook validation, signature checks, headless checkout, delivery an
   assert.equal((await jsonReq("micet/orders", undefined, auth)).orders.find(o => o.id === sakuraOrder.id).status, "refunded");
   assert.equal((await bridge("poll", { shop: 2 })).job, null);
 
-  // 4. Cancel-order unblocks a stale pending Xiaodou order so the buyer can re-checkout with TEBEX
+  // 4. Cancel-order unblocks a stale pending legacy order so the buyer can re-checkout with TEBEX
   const staleId = "MClegacyxiaodou0001";
   const lookupRow = await db.prepare("SELECT lookup_key FROM shop_orders WHERE id=?").bind(order.id).first();
   await db.prepare(
     "INSERT INTO shop_orders(id,uuid,player,sku,amount,channel,status,pay_url,expires_at,created_at,next_check,buyer,lookup_key) VALUES(?,?,?,?,?,'WECHAT_H5','pending',?,?,?,?,?,?)",
   ).bind(staleId, uuid, "TebexBuyer", "Sakura", 1200, "https://cashier.old/pay", Date.now() + 600_000, Date.now(), Date.now() + 60_000, "account:" + uuid, lookupRow.lookup_key).run();
 
-  // Blocked while stale Xiaodou pending order exists
+  // Blocked while stale legacy pending order exists
   await jsonReq("micet/checkout", { ...buyerKeys, sku: "Sakura", amount: 1200, channel: "TEBEX" }, auth, 409);
   // Unauthorized caller cannot cancel
   await jsonReq("micet/cancel-order", { id: staleId }, {}, 404);
   // Delivered order cannot be cancelled
   await jsonReq("micet/cancel-order", { id: order.id }, auth, 409);
-  // Owner cancels stale Xiaodou pending order -> closed and unblocked immediately
+  // Owner cancels stale legacy pending order -> closed and unblocked immediately
   const cancelled = (await jsonReq("micet/cancel-order", { id: staleId }, auth, 200)).order;
   assert.equal(cancelled.status, "closed");
   assert.equal(cancelled.pay_url, null);

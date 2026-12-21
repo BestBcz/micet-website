@@ -1,8 +1,7 @@
 import { env } from "cloudflare:workers";
 import { RequestError } from "./micet-http";
-import { paymentUrl, type Fields } from "./xiaodou";
+import { constantTimeEqual, hmacSha256Hex, paymentUrl, readRawBody, sha256Hex, type Fields } from "./payment-common";
 
-const utf8 = new TextEncoder();
 const MAX_WEBHOOK_BYTES = 262_144;
 const PACKAGE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -12,23 +11,6 @@ export type TebexWebhookEvent = {
   date?: string;
   subject: Fields;
 };
-
-async function sha256Hex(raw: Uint8Array<ArrayBuffer>): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", raw);
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
-async function hmacSha256Hex(secret: string, message: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    utf8.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = await crypto.subtle.sign("HMAC", key, utf8.encode(message));
-  return Array.from(new Uint8Array(mac), byte => byte.toString(16).padStart(2, "0")).join("");
-}
 
 function headlessBaseUrl(): string {
   const raw = env.TEBEX_HEADLESS_URL?.trim() || "https://headless.tebex.io";
@@ -83,33 +65,12 @@ export async function readTebexWebhook(request: Request): Promise<TebexWebhookEv
   const signature = request.headers.get("x-signature")?.trim().toLowerCase() ?? "";
   if (!/^[0-9a-f]{64}$/.test(signature)) throw new RequestError(401, "Tebex 签名头无效。");
 
-  const reader = request.body?.getReader();
-  if (!reader) throw new RequestError(400, "回调为空。");
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_WEBHOOK_BYTES) {
-      await reader.cancel();
-      throw new RequestError(413, "回调过大。");
-    }
-    chunks.push(value);
-  }
-  const raw = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    raw.set(chunk, offset);
-    offset += chunk.length;
-  }
+  const raw = await readRawBody(request, MAX_WEBHOOK_BYTES);
 
   // Tebex X-Signature = HMAC-SHA256(key = webhook_secret, data = hex(SHA-256(raw_body)))
   const bodyHash = await sha256Hex(raw);
   const expected = await hmacSha256Hex(secret, bodyHash);
-  let mismatch = 0;
-  for (let i = 0; i < expected.length; i++) mismatch |= expected.charCodeAt(i) ^ signature.charCodeAt(i);
-  if (mismatch) throw new RequestError(401, "Tebex 签名无效。");
+  if (!constantTimeEqual(expected, signature)) throw new RequestError(401, "Tebex 签名无效。");
 
   let parsed: unknown;
   try {

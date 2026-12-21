@@ -7,7 +7,9 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import miniflarePkg from "miniflare";
+const { Miniflare, convertV4MiniflareOptions } = miniflarePkg;
+const mfOptions = opts => (typeof convertV4MiniflareOptions === "function" ? convertV4MiniflareOptions(opts) : opts);
 import { buildWranglerArgs, resolveUpstreamProtocol } from "../scripts/run-local.mjs";
 
 const siteOrigin = "https://micet-test.example.invalid";
@@ -17,7 +19,7 @@ async function startWorker(t, bindings) {
   const serverRoot = resolve("dist/server");
   const workerConfig = JSON.parse(await readFile(resolve(serverRoot, "wrangler.json"), "utf8"));
   const dependencies = (await readdir(serverRoot, { recursive: true })).filter(file => /\.m?js$/.test(file) && file !== workerConfig.main);
-  const worker = new Miniflare(convertV4MiniflareOptions({
+  const worker = new Miniflare(mfOptions({
     modulesRoot: serverRoot,
     modules: [workerConfig.main, ...dependencies].map(file => ({ type: "ESModule", path: resolve(serverRoot, file) })),
     compatibilityDate: workerConfig.compatibility_date,

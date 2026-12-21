@@ -2,7 +2,7 @@
 
 Minecraft PvP website for player profiles, Elo leaderboards, personal match history and a cosmetic Tag shop.
 
-The self-hosted shop takes Xiaodou payments and delivers permanent AquaCore Tags through MicetSiteBridge. Demo and private preview checkouts use simulated receipts. Orders and jobs are isolated by mode. [小豆支付上线指南](SHOP.md) · [MicetSiteBridge repository](https://github.com/BestBcz/MicetSiteBridge)
+The self-hosted shop takes KPay V3 Hosted Checkout (and optional Tebex) payments and delivers permanent AquaCore Ranks and Tags through MicetSiteBridge. Demo and private preview checkouts use simulated receipts. Orders and jobs are isolated by mode. [凯支付 V3 商店上线指南](SHOP.md) · [MicetSiteBridge repository](https://github.com/BestBcz/MicetSiteBridge)
 
 ## Development
 

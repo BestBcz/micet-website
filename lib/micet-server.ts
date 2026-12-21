@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { currentLookup, lookupOrders } from "./shop-lookup";
-import { cancelOrder, checkout, continuePayment, paymentEvent, reconcile, resolveRecipient, shopCatalog, shopOrders, tebexPaymentEvent } from "./shop-server";
+import { cancelOrder, checkout, continuePayment, kpayPaymentEvent, reconcile, resolveRecipient, shopCatalog, shopOrders, tebexPaymentEvent } from "./shop-server";
 import { getChatGPTUser } from "@/app/chatgpt-auth";
 import { demoMatchPattern, getDemoMatchDetail, matchUuidPattern } from "./micet-match-detail";
 import { getServerStatus } from "./micet-server-status";
@@ -387,7 +387,7 @@ export async function micetApi(request: Request, area: string, action: string) {
       } });
     }
     if (isSelfHosted() && area === "payments" && request.method === "POST") {
-      if (action === "xiaodou") return await paymentEvent(database(), request);
+      if (action === "kpay") return await kpayPaymentEvent(database(), request);
       if (action === "tebex") return await tebexPaymentEvent(database(), request);
       if (action === "reconcile" && env.MICET_RECONCILE_TOKEN && request.headers.get("Authorization") === "Bearer " + env.MICET_RECONCILE_TOKEN) {
         await reconcile(database());
