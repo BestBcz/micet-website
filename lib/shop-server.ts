@@ -107,7 +107,7 @@ export async function checkout(db: D1Database, request: Request, body: Fields, l
   if (!order) throw new RequestError(409,"该角色已有此商品或有订单正在处理，请稍后再试。");
   if (!order.lookup_key) throw new RequestError(409,"已有历史待付订单，请从原购买记录继续。");
   if (order.lookup_key!==key) throw new RequestError(409,"已有待付订单，请使用下单时的查询账号和密码。");
-  if (order.amount!==item.amount || order.channel!==channel) throw new RequestError(409,"你已为该角色创建过待付订单，请在「我的订单」确认原订单的金额和支付方式。");
+  if (order.amount!==item.amount || order.channel!==channel) throw new RequestError(409,"你已为该角色创建过待付订单，请在「我的订单」继续付款或关闭原订单后再下单。");
   if (order.channel === "TEBEX") {
     if (inserted.meta.changes) await createTebexCashier(db, request, order);
     else await recoverTebexCashier(db, request, order);
@@ -287,6 +287,36 @@ export async function continuePayment(db: D1Database, request: Request, body: Fi
   if (!order) throw new RequestError(404,"找不到该订单。");
   if (order.channel === "TEBEX") await recoverTebexCashier(db,request,order);
   else await recoverCashier(db,request,order);
+  return json({order:exposed((await merchantOrder(db,order.id))!)});
+}
+
+export async function cancelOrder(db: D1Database, body: Fields, account: string|null, guest: string|null, key: string|null) {
+  if (Object.keys(body).length!==1 || typeof body.id!=="string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id)) throw new RequestError(400,"订单号无效。");
+  const order = await visibleOrders(db,account,guest,key,"AND id=?",body.id).first<ShopOrder>();
+  if (!order) throw new RequestError(404,"找不到该订单。");
+  if (order.status === "closed" || order.status === "failed") return json({order:exposed(order)});
+  if (order.status !== "pending") throw new RequestError(409,"当前订单状态不支持关闭。");
+
+  // Best-effort check before closing so an already-paid order is never silently discarded.
+  if (order.channel === "TEBEX" && env.TEBEX_PUBLIC_TOKEN && order.attempt_request) {
+    try {
+      const basket = await getTebexBasket(order.attempt_request);
+      if (basket?.complete) {
+        await applyState(db, order, "PAYMENT_SUCCEEDED", order.amount);
+        return json({order:exposed((await merchantOrder(db,order.id))!)});
+      }
+    } catch { /* Allow cancelling if gateway check is temporarily unavailable. */ }
+  } else if (order.channel !== "TEBEX" && xdChannels().includes(order.channel)) {
+    try {
+      const state = await acceptSnapshot(db, order, await xdRequest("/api/open/v1/payments/" + encodeURIComponent(order.id)), true);
+      if (state === "terminal") return json({order:exposed((await merchantOrder(db,order.id))!)});
+    } catch { /* Allow cancelling even if the legacy Xiaodou gateway is unavailable. */ }
+  }
+
+  await db.prepare("UPDATE shop_orders SET status='closed',pay_url=NULL,qr_url=NULL,attempt_until=0," +
+    "next_check=?,cashier_version=cashier_version+1,detail=COALESCE(detail,'买家已关闭订单') " +
+    "WHERE id=? AND status='pending' AND cashier_version=?")
+    .bind(Date.now() + 86_400_000, order.id, order.cashier_version).run();
   return json({order:exposed((await merchantOrder(db,order.id))!)});
 }
 

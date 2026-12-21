@@ -62,7 +62,7 @@ npm start -- --port 8787
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | GET | `/api/micet/shop`、`/api/micet/orders`、`/api/payments/return` | 商品、当前买家的订单、从收银台返回订单页 |
-| POST | `/api/micet/recipient`、`/api/micet/checkout`、`/api/micet/order-lookup`、`/api/micet/continue-payment` | 收货角色核验、下单、订单查询和继续付款 |
+| POST | `/api/micet/recipient`、`/api/micet/checkout`、`/api/micet/order-lookup`、`/api/micet/continue-payment`、`/api/micet/cancel-order` | 收货角色核验、下单、订单查询、继续付款和关闭待付订单 |
 | POST | `/api/payments/xiaodou` | 小豆服务端回调，允许直接到源站，对该路径免浏览器挑战及登录拦截 |
 | POST | `/api/payments/tebex` | Tebex Webhook 回调（来源 IP `18.209.80.3`、`54.87.231.232`），允许直接到源站，免浏览器挑战及登录拦截 |
 

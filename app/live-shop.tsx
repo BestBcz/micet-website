@@ -346,10 +346,14 @@ export function LiveShop({ linked, onOrder }: { linked?: Link | null; onOrder: (
 
 function PaymentDetails({ order, onUpdate }: { order: Purchase; onUpdate: (order: Purchase) => void }) {
   const [checking, setChecking] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const [confirmCancel, setConfirmCancel] = useState(false);
   const [notice, setNotice] = useState("");
   const [unverifiedUrl, setUnverifiedUrl] = useState<string | null>(null);
+  const busy = checking || cancelling;
   async function resume() {
     setChecking(true);
+    setConfirmCancel(false);
     setNotice("");
     try {
       const result = await api<{ order: Purchase }>("continue-payment", { id: order.id });
@@ -359,9 +363,31 @@ function PaymentDetails({ order, onUpdate }: { order: Purchase; onUpdate: (order
     } catch (e) { setUnverifiedUrl(order.pay_url); setNotice((e as Error).message); }
     finally { setChecking(false); }
   }
+  async function closeOrder() {
+    setCancelling(true);
+    setNotice("");
+    try {
+      const result = await api<{ order: Purchase }>("cancel-order", { id: order.id });
+      setConfirmCancel(false);
+      onUpdate(result.order);
+      if (result.order.status === "paid" || result.order.status === "delivered") {
+        setNotice("检测到该订单已完成付款，已自动为你同步状态。");
+      }
+    } catch (e) { setNotice((e as Error).message); }
+    finally { setCancelling(false); }
+  }
   return <div className="vstack">
     {!checking && (!unverifiedUrl || unverifiedUrl !== order.pay_url) && <Cashier order={order} />}
-    <button className="btn" disabled={checking} onClick={() => void resume()}>{checking ? "正在核对订单…" : "继续付款"}</button>
+    <div className="form-actions">
+      <button className="btn" disabled={busy} onClick={() => void resume()}>{checking ? "正在核对订单…" : "继续付款"}</button>
+      {!confirmCancel
+        ? <button className="btn" disabled={busy} onClick={() => setConfirmCancel(true)}>关闭订单</button>
+        : <>
+          <button className="btn primary" disabled={busy} onClick={() => void closeOrder()}>{cancelling ? "正在关闭…" : "确认关闭"}</button>
+          <button className="btn" disabled={busy} onClick={() => setConfirmCancel(false)}>取消</button>
+        </>}
+    </div>
+    {confirmCancel && <small className="label">关闭后该笔待付订单将作废，你可以重新下单或更换支付方式。</small>}
     {notice && <p className="label" role="status">{notice}</p>}
   </div>;
 }

@@ -540,4 +540,33 @@ test("Tebex webhook validation, signature checks, headless checkout, delivery an
   assert.equal(refundRes.status, 200);
   assert.equal((await jsonReq("micet/orders", undefined, auth)).orders.find(o => o.id === sakuraOrder.id).status, "refunded");
   assert.equal((await bridge("poll", { shop: 2 })).job, null);
+
+  // 4. Cancel-order unblocks a stale pending Xiaodou order so the buyer can re-checkout with TEBEX
+  const staleId = "MClegacyxiaodou0001";
+  const lookupRow = await db.prepare("SELECT lookup_key FROM shop_orders WHERE id=?").bind(order.id).first();
+  await db.prepare(
+    "INSERT INTO shop_orders(id,uuid,player,sku,amount,channel,status,pay_url,expires_at,created_at,next_check,buyer,lookup_key) VALUES(?,?,?,?,?,'WECHAT_H5','pending',?,?,?,?,?,?)",
+  ).bind(staleId, uuid, "TebexBuyer", "Sakura", 1200, "https://cashier.old/pay", Date.now() + 600_000, Date.now(), Date.now() + 60_000, "account:" + uuid, lookupRow.lookup_key).run();
+
+  // Blocked while stale Xiaodou pending order exists
+  await jsonReq("micet/checkout", { ...buyerKeys, sku: "Sakura", amount: 1200, channel: "TEBEX" }, auth, 409);
+  // Unauthorized caller cannot cancel
+  await jsonReq("micet/cancel-order", { id: staleId }, {}, 404);
+  // Delivered order cannot be cancelled
+  await jsonReq("micet/cancel-order", { id: order.id }, auth, 409);
+  // Owner cancels stale Xiaodou pending order -> closed and unblocked immediately
+  const cancelled = (await jsonReq("micet/cancel-order", { id: staleId }, auth, 200)).order;
+  assert.equal(cancelled.status, "closed");
+  assert.equal(cancelled.pay_url, null);
+
+  // Immediately re-checkout Sakura with TEBEX succeeds
+  const replacement = (await jsonReq("micet/checkout", { ...buyerKeys, sku: "Sakura", amount: 1200, channel: "TEBEX" }, auth, 200)).order;
+  assert.notEqual(replacement.id, staleId);
+  assert.equal(replacement.channel, "TEBEX");
+  assert.equal(replacement.status, "pending");
+
+  // Cancelling a Tebex order that already completed remotely promotes it to paid instead of closing
+  baskets.get("tbx-basket-3").complete = true;
+  const protectedOrder = (await jsonReq("micet/cancel-order", { id: replacement.id }, auth, 200)).order;
+  assert.equal(protectedOrder.status, "paid");
 });
